@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+- **Deploys run on Cloudflare Workers Builds.** The GitHub `mcp-deploy.yml` workflow is removed; it never ran because the repository had no Cloudflare secrets.
+
 ### Security
 - **MCP server dependencies updated.** `@modelcontextprotocol/server` 2.1.0 → 2.4.0 and `zod` → 4.6.7, which clear four high-severity advisories (GHSA-jm63-cq47-j5jp, GHSA-46jr-4wx8-v453, GHSA-rvq5-wwqv-78pq, GHSA-mrhx-c7xc-m3w5). `npm audit --omit=dev` in `mcp/` now reports none.
 
@@ -40,7 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - `improve_prompt` hands the connected agent the same generation prompt the headless generator gets, and asks for the mode through elicitation when the mode is missing.
   - `validate_prompt` runs a TypeScript port of `validate-prompt.sh` and tells the agent whether to fix and re-validate, show the spec, or carry it out.
   - It also serves an `improve` prompt, the references as resources, and the workflow as a skill through the MCP Skills extension.
-  - Tests hold both ports byte-identical to the bash scripts. CI runs them, and `mcp-deploy.yml` deploys on merge.
+  - Tests hold both ports byte-identical to the bash scripts. CI runs them, and Cloudflare Workers Builds deploys on merge.
   - Client coverage:
     - CORS, with preflight answered before auth;
     - a `410` pointing HTTP+SSE clients to `/mcp`;

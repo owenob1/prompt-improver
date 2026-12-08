@@ -70,7 +70,7 @@ npm run dev        # wrangler dev on http://localhost:8787 (/health, /mcp)
 
 ## Deploy
 
-`.github/workflows/mcp-deploy.yml` deploys on pushes to `main` that touch `mcp/**` or `skills/prompt-improver/**`, and can also be run by hand. It needs two repository secrets: `CLOUDFLARE_API_TOKEN` (a token with *Workers Scripts: Edit*) and `CLOUDFLARE_ACCOUNT_ID`.
+Cloudflare Workers Builds deploys the worker on every push to `main` that touches `mcp/`, `site/` or `skills/`. The build runs in `mcp/` with `npm ci && npm --prefix ../site ci`, then `npx wrangler deploy`. Change these settings in the Cloudflare dashboard under the worker's Settings → Build.
 
 To deploy by hand, run `cd mcp && npx wrangler deploy`.
 
