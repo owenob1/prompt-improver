@@ -10,8 +10,8 @@ This is a Cloudflare Worker (`prompt-improver-mcp`) serving prompt-improver over
 
 | Surface | What it does |
 |---|---|
-| `improve_prompt` | Returns the generation prompt and a handle. The prompt is byte-identical to `assemble-generation-prompt.sh` with no user settings. With no `mode` given, it asks the user (MRTR elicitation) or defaults to `plan`. |
-| `validate_prompt` | Runs a TypeScript port of `validate-prompt.sh` (same PASS/FAIL/WARN lines) and returns `next_step`: fix and re-validate, stop after 3 failed attempts, show (`plan`), or carry out (`execute`). |
+| `improve_prompt` | Returns the generation prompt and a handle. The prompt is byte-identical to `assemble-generation-prompt.sh` with no user settings. With no `mode` given, it asks the user (MRTR elicitation) or defaults to `plan`. Optional `target_model` adds that model family's prompting notes, and optional `capabilities` (the caller's tool inventory, text or JSON) adds a HOST CAPABILITIES block so the spec names only tools the caller has. |
+| `validate_prompt` | Runs a TypeScript port of `validate-prompt.sh` (same PASS/FAIL/WARN lines) and returns `next_step`: fix and re-validate, stop after 3 failed attempts, show (`plan`), or carry out (`execute`). In `execute` mode, a spec with two or more `status="ask"` assumptions first asks the user those questions (a form through MRTR elicitation, or "ask in chat"), at most twice. It also warns when the spec names a tool missing from `capabilities`. |
 | `improve` prompt | A slash-command entry point to the loop. |
 | `skill://prompt-improver/...` | `mcp/skill/SKILL.md`, the skill's references and the examples, served as resources. They are also served through the Skills extension (`skills/list`, `skills/get`, sha256 manifest). |
 
@@ -27,6 +27,7 @@ Any MCP client that speaks Streamable HTTP can use the server: claude.ai and Cla
   - `mode` is accepted in any letter case.
   - A spec wrapped in ```` ```xml ```` fences is unwrapped, with a warning.
   - A request that is already a spec is pointed straight at `validate_prompt`.
+  - Invisible Unicode Tag characters (U+E0000 to U+E007F) are removed from requests, context and capabilities, with a note. Markdown remote images are flagged.
   - Emoji, right-to-left text, control characters and 50,000-character requests pass through unchanged.
   - Oversize inputs return an error that says what to cut.
 
@@ -75,5 +76,7 @@ Cloudflare Workers Builds deploys the worker on every push to `main` that touche
 To deploy by hand, run `cd mcp && npx wrangler deploy`.
 
 To require a bearer token on `/mcp`, run `npx wrangler secret put AUTH_TOKEN`. Clients then send `Authorization: Bearer <token>`. Without the secret, the endpoint is open. It holds no data and calls no paid APIs.
+
+To sign handles, run `npx wrangler secret put STATE_KEY` with at least 32 random bytes (for example `openssl rand -base64 48`). Handles then carry an HMAC-SHA256 tag and a forged or edited handle is refused. Without the secret, handles are plain base64url JSON, as before.
 
 The worker replaces the earlier Workers AI `prompt-improver-mcp`. That worker's `PromptSession` Durable Object was deleted on the first deploy, and its AI and D1 bindings are gone. The only URL is the custom domain: `workers_dev` and `preview_urls` are off.

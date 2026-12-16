@@ -60,9 +60,11 @@ export const API = [
     request: call(1, 'improve_prompt', {
       request: 'Add a dark mode toggle to the settings page',
       mode: 'plan',
-      context: 'Optional. Facts from package.json, CLAUDE.md, recent git log.'
+      context: 'Optional. Facts from package.json, CLAUDE.md, recent git log.',
+      target_model: 'Optional. The model that will carry out the spec, for example opus or gpt-6-sol.',
+      capabilities: { codebase_nav: ['rg'], docs: ['mcp:context7'] }
     }),
-    responseNote: 'Text only: a short header, then the generation instructions (about 75 KB), then links to the references.',
+    responseNote: 'Text only: a short header, then the generation instructions (about 80 KB), then links to the references.',
     response: json({
       jsonrpc: '2.0',
       id: 1,
@@ -101,6 +103,7 @@ export const API = [
           warnings: ['no escape clause found — name a contradiction once and continue'],
           attempt: 1,
           mode: 'plan',
+          open_questions: [],
           handle: HANDLE,
           next_step: 'Fix exactly the errors above, change nothing else, and call validate_prompt again with the new handle.'
         }
@@ -112,6 +115,7 @@ export const API = [
 export const NEXT_STEPS = [
   { when: 'Errors', then: 'Fix only the listed errors and validate again with the new handle.' },
   { when: 'Third failure', then: 'Stop and show the spec and its errors to the user.' },
-  { when: 'Passed, plan', then: 'Show the spec to the user and stop.' },
+  { when: 'Open questions', then: 'Two or more ask items in execute mode: the user is asked first (a form, or in chat), at most twice.' },
+  { when: 'Passed, plan', then: 'Show the spec to the user, open questions first, and stop.' },
   { when: 'Passed, execute', then: 'Carry out the spec, then run its check block.' }
 ];
