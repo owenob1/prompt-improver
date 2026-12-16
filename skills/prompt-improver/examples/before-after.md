@@ -254,33 +254,7 @@ add caching to the API responses
 
 ---
 
-## Example 4: Calm language vs aggressive style
-
-### Before (aggressive language — old style)
-```xml
-<constraints>
-  - You MUST NEVER use `any` type. There are NO exceptions.
-  - CRITICAL: You MUST run typecheck after EVERY change. This is non-negotiable.
-  - NEVER create stubs or placeholder implementations. ABSOLUTELY REQUIRED.
-  - IMPORTANT: You MUST re-read files after writing. ALWAYS.
-</constraints>
-```
-
-### After (calm, direct — Claude 4.6 style)
-```xml
-<constraints>
-  - Type all parameters and return values explicitly — do not use `any`
-  - Run typecheck after each change
-  - Implement all functions fully — no stubs or placeholder returns
-  - Re-read changed files after writing to verify correctness
-</constraints>
-```
-
-**Pattern shown**: Same rules, 60% fewer words, zero aggressive markers. Claude 4.6 follows calm instructions more reliably than shouted ones.
-
----
-
-## Example 5: Task-specific constraints vs generic dump
+## Example 4: Task-specific constraints vs generic dump
 
 ### Before (generic guardrail dump — old style)
 ```xml
@@ -319,7 +293,7 @@ add caching to the API responses
 
 ---
 
-## Example 6: Deterministic-first (scripted operations over AI)
+## Example 5: Deterministic-first (scripted operations over AI)
 
 ### Before (user input)
 ```
@@ -364,7 +338,7 @@ rename the Button component to ActionButton everywhere
 
 ---
 
-## Example 7: Decision boundary examples with reasoning
+## Example 6: Decision boundary examples with reasoning
 
 ### Before (user input)
 ```
@@ -464,7 +438,7 @@ add rate limiting to the API
 
 ---
 
-## Example 8: Emphasis calibration — safety rules vs general instructions
+## Example 7: Emphasis calibration — safety rules vs general instructions
 
 ### Before (all rules at maximum emphasis)
 ```xml
@@ -498,7 +472,7 @@ add rate limiting to the API
 
 ---
 
-## Example 9: No project context — research, pin, then build
+## Example 8: No project context — research, pin, then build
 
 ### Before (user input, no repository attached)
 ```

@@ -140,6 +140,29 @@ fi
 if _in "$PROMPT" -qiwE '(latest|newest|current version)' && ! _in "$PROMPT" -q '<research'; then
   warn "unpinned \"latest\" without a <research> step — look the version up and pin it"
 fi
+# 5d. Gaps the request leaves open, each with provenance (the ambiguity audit).
+if _in "$PROMPT" -q '<assumptions'; then
+  pass "assumptions block present"
+  ASK_COUNT=$(_in "$PROMPT" -oE '<assumption[^>]*status="ask"' | wc -l | tr -d ' ' || true)
+  if [ "${ASK_COUNT:-0}" -ge 2 ]; then
+    warn "$ASK_COUNT open questions in <assumptions> — ask the user before carrying out the spec"
+  fi
+else
+  warn "no <assumptions> block — list the gaps the request leaves open, each confirmed, default or ask"
+fi
+# 5e. Acceptance criteria are testable: SHALL with an observable result, not a weak modal.
+if _in "$PROMPT" -qE '<acceptance[_-]criteria'; then
+  AC_BLOCK=$(sed -n '/<acceptance[_-]criteria/,/<\/acceptance[_-]criteria>/p' <<<"$PROMPT")
+  if _in "$AC_BLOCK" -qiwE '(should|may|might|could)'; then
+    warn "weak modal (should/may/might/could) in acceptance criteria — use SHALL with an observable result, or move the gap to <assumptions>"
+  fi
+fi
+# 5f. A spec that runs tests says they may not be weakened to get a pass.
+if _in "$PROMPT" -qiE 'npm test|pnpm test|yarn test|pytest|cargo test|go test|vitest|jest|smoke-test|test suite'; then
+  if ! _in "$PROMPT" -qiE '(skip|delet|remov|weaken|loosen|rewrit|disabl)[a-z]* [a-z ]{0,30}(tests?|assertions?)|special-cas|hard-?cod[a-z]* [a-z ]{0,30}(tests?|expected)'; then
+    warn "spec runs tests but does not protect them — say tests may not be skipped, loosened or special-cased to get a pass"
+  fi
+fi
 
 # --- Quality warnings (non-blocking) ---
 

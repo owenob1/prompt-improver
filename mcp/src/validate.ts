@@ -87,6 +87,31 @@ function countTags(text: string, tag: string): number {
   return n;
 }
 
+// grep -oE '<assumption[^>]*status="ask"' | wc -l
+function countAsks(text: string): number {
+  let n = 0;
+  for (const l of lines(text)) n += [...l.matchAll(/<assumption[^>]*status="ask"/g)].length;
+  return n;
+}
+
+export interface OpenQuestion {
+  category: string | null;
+  text: string;
+}
+
+/** The `status="ask"` items in a spec's <assumptions> block, in order. Not part of the bash port. */
+export function openQuestions(spec: string): OpenQuestion[] {
+  const out: OpenQuestion[] = [];
+  for (const m of spec.matchAll(/<assumption(\s[^>]*)>([\s\S]*?)<\/assumption>/g)) {
+    const attrs = m[1] ?? '';
+    if (!/\bstatus\s*=\s*"ask"/.test(attrs)) continue;
+    const text = (m[2] ?? '').replace(/\s+/g, ' ').trim();
+    if (!text) continue;
+    out.push({ category: attrs.match(/\bcategory\s*=\s*"([^"]*)"/)?.[1] ?? null, text });
+  }
+  return out;
+}
+
 export function validatePrompt(input: string, options: ValidateOptions = {}): ValidationResult {
   // `PROMPT=$(cat)` drops trailing newlines.
   const P = input.replace(/\n+$/, '');
@@ -146,6 +171,31 @@ export function validatePrompt(input: string, options: ValidateOptions = {}): Va
   }
   if (anyLine(P, new RegExp(`(?<!${W})(?:latest|newest|current version)(?!${W})`, 'is')) && !has('<research')) {
     warn('unpinned "latest" without a <research> step — look the version up and pin it');
+  }
+  if (has('<assumptions')) {
+    pass('assumptions block present');
+    const asks = countAsks(P);
+    if (asks >= 2) warn(`${asks} open questions in <assumptions> — ask the user before carrying out the spec`);
+  } else {
+    warn('no <assumptions> block — list the gaps the request leaves open, each confirmed, default or ask');
+  }
+  if (anyLine(P, /<acceptance[_-]criteria/)) {
+    const ac = sedRange(P, /<acceptance[_-]criteria/, /<\/acceptance[_-]criteria>/);
+    if (anyLine(ac, new RegExp(`(?<!${W})(?:should|may|might|could)(?!${W})`, 'i'))) {
+      warn(
+        'weak modal (should/may/might/could) in acceptance criteria — use SHALL with an observable result, or move the gap to <assumptions>'
+      );
+    }
+  }
+  if (anyLine(P, /npm test|pnpm test|yarn test|pytest|cargo test|go test|vitest|jest|smoke-test|test suite/i)) {
+    if (
+      !anyLine(
+        P,
+        /(skip|delet|remov|weaken|loosen|rewrit|disabl)[a-z]* [a-z ]{0,30}(tests?|assertions?)|special-cas|hard-?cod[a-z]* [a-z ]{0,30}(tests?|expected)/i
+      )
+    ) {
+      warn('spec runs tests but does not protect them — say tests may not be skipped, loosened or special-cased to get a pass');
+    }
   }
 
   const vague = [...new Set(wordMatches(P, 'scalable|robust|clean|modern|good|proper|appropriate|efficient', 'i').map((w) => w.toLowerCase()))].sort();
