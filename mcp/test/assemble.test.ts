@@ -11,7 +11,7 @@ const SKILL = resolve(__dirname, '../../skills/prompt-improver');
 const scratch = mkdtempSync(join(tmpdir(), 'pi-assemble-'));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
-function runBash(request: string, context?: string): string {
+function runBash(request: string, context?: string, extraEnv: Record<string, string> = {}): string {
   const args = [join(SKILL, 'scripts/assemble-generation-prompt.sh'), '--raw-input-file', '-'];
   if (context !== undefined) {
     const file = join(scratch, 'context.txt');
@@ -20,7 +20,8 @@ function runBash(request: string, context?: string): string {
   }
   return execFileSync('bash', args, {
     cwd: scratch,
-    env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: scratch, LC_ALL: 'C' },
+    env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: scratch, LC_ALL: 'C', ...extraEnv },
+    stdio: ['pipe', 'pipe', 'ignore'],
     input: request,
     encoding: 'utf8',
     maxBuffer: 16 * 1024 * 1024
@@ -43,6 +44,16 @@ describe('assemble-generation-prompt.sh parity', () => {
   test('with a context block', () => {
     const context = '=== PROJECT CONTEXT (deterministic) ===\nStack: node\nTest: npm test\n';
     expect(assembleGenerationPrompt('add caching', context)).toBe(runBash('add caching', context));
+  });
+  test.each(['opus', 'claude-opus-5-5', 'gpt-6-sol', 'gemini-3.5-pro', 'some-unknown-model'])('target model %s', (model) => {
+    const want = runBash('add caching', 'Stack: node\n', { PROMPT_IMPROVER_TARGET_MODEL: model });
+    expect(assembleGenerationPrompt('add caching', 'Stack: node\n', { targetModel: model })).toBe(want);
+  });
+  test('hidden Unicode Tag characters are stripped from request and context', () => {
+    const request = 'fix it\u{E0041}\u{E0049}\u{E007F} now';
+    const context = 'Stack: node\u{E0020}\n';
+    expect(assembleGenerationPrompt(request, context)).toBe(runBash(request, context));
+    expect(assembleGenerationPrompt(request, context)).not.toMatch(/[\u{E0000}-\u{E007F}]/u);
   });
   test('context without a trailing newline', () => {
     expect(assembleGenerationPrompt('add caching', 'Stack: go')).toBe(runBash('add caching', 'Stack: go'));
