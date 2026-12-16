@@ -220,6 +220,20 @@ if [ -d ".claude/commands" ]; then
   done
 fi
 
+# Tools the executing agent can call from a shell, from a fixed list (PATH lookups only).
+echo ""
+echo "--- TOOLS ON PATH ---"
+_tools=""
+for t in git gh rg fd jq node npm pnpm yarn bun deno python3 uv pytest cargo go docker wrangler playwright; do
+  command -v "$t" >/dev/null 2>&1 && _tools="$_tools $t"
+done
+if [ -n "$_tools" ]; then
+  echo "Available:$_tools"
+else
+  echo "(none of the probed tools found)"
+fi
+unset _tools t
+
 # Top-level names only (no recursive find/glob search)
 echo ""
 echo "--- STRUCTURE (top-level only) ---"

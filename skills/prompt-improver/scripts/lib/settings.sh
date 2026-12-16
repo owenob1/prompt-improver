@@ -285,6 +285,7 @@ load_settings() {
   ALLOW_CODE_EXECUTION=$(get_setting "allow_code_execution_in_generation" "false")
   SKIP_VALIDATE=$(get_setting "skip_validate" "false")
   BACKEND_INVOCATION=$(get_setting "backend_invocation" "scripts")
+  TARGET_MODEL=$(get_setting "target_model" "")
 
   local _backend_timeout="" _grok_timeout="" _grok_turns=""
 
@@ -345,8 +346,10 @@ load_settings() {
   SKIP_VALIDATE="${PROMPT_IMPROVER_SKIP_VALIDATE:-$SKIP_VALIDATE}"
   BACKEND_INVOCATION="${PROMPT_IMPROVER_BACKEND_INVOCATION:-$BACKEND_INVOCATION}"
   CONTEXT_MODE="${PROMPT_IMPROVER_CONTEXT_MODE:-$CONTEXT_MODE}"
+  TARGET_MODEL="${PROMPT_IMPROVER_TARGET_MODEL:-$TARGET_MODEL}"
 
   if [ "$MODEL" = "null" ]; then MODEL=""; fi
+  if [ "$TARGET_MODEL" = "null" ]; then TARGET_MODEL=""; fi
   if [ "$CUSTOM_COMMAND" = "null" ]; then CUSTOM_COMMAND=""; fi
   BACKEND=$(printf '%s' "$BACKEND" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
   [ -z "$BACKEND" ] && BACKEND="auto"
@@ -920,6 +923,17 @@ should_use_backend_script() {
       fi
       return 0
       ;;
+  esac
+}
+
+# Model family whose notes (assets/target-notes/<family>.md) shape a spec for the model that
+# will run it: claude, gpt or gemini. Empty for any other model, so no notes are added.
+target_family_for_model() {
+  case "$(infer_backend_for_model "${1:-}")" in
+    claude) echo "claude" ;;
+    codex) echo "gpt" ;;
+    gemini) echo "gemini" ;;
+    *) echo "" ;;
   esac
 }
 
