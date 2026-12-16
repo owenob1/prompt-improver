@@ -86,7 +86,7 @@ Apply all transformation rules from the prompting principles:
 - Add `<assumptions>` from the Step 3 audit: each item `confirmed` (with source), `default` (with reason) or `ask` (only where a wrong guess costs real rework). Never present a default as confirmed
 - Code behaviour gets EARS `<acceptance_criteria>`; tasks that run tests get the protect-the-tests constraint; codebase search follows the research tiers; name only tools the context or HOST CAPABILITIES show
 - Add `<stops>`: keep going; pause only when blocked or before a destructive action; do not ask whether to continue
-- Add `<approach>` only when two designs were real, and state the choice. Never write "think step by step", "think carefully", "think hard", or "reason through"
+- Add `<approach>` when two designs were real: state the choice, the rejected alternative and why. A design choice (where the fix goes, which mechanism) goes here, not in `<assumptions>`, which holds what the result must be. Never write "think step by step", "think carefully", "think hard", or "reason through"
 - Add `<examples>` blocks with `<reasoning>` for any decision-point or pattern-based task
 - Add `<escape>` inside `<execution>`: name a contradiction once and continue with the rest. Do not invent a workaround
 - Include research directives for non-trivial tasks only when enable_research is true and web/external lookup is allowed

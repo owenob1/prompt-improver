@@ -423,6 +423,8 @@ Record each gap that changes the result as one `<assumption>` in `<assumptions>`
 
 Two or more `ask` items mean the host asks the user before executing, so keep `ask` for gaps that block and state defaults for the rest. Skip categories that do not apply.
 
+`<assumptions>` holds what the request leaves open about the *result*: what it must do. How to build it is a design choice and belongs in `<approach>`: where the fix goes, which of two mechanisms to use, which layer owns a check. When the spec picks between two real designs, state the choice and the rejected alternative in `<approach>`, even when an assumption covers the requirement behind it.
+
 ### Acceptance criteria in EARS form
 
 For behaviour a code change adds or fixes, write each criterion as one EARS clause with one `SHALL` and an observable oracle (exit code, HTTP status, quoted message, number with unit, file that exists): `The <system> SHALL …`, `WHEN <trigger>, the <system> SHALL …`, `WHILE <state>, …`, `IF <condition>, THEN the <system> SHALL …`, `WHERE <feature>, …`. No `should`, `may` or `might`: use `SHALL` or move the gap to `<assumptions>`. One behaviour per clause. Docs, research, config and non-code deliverables keep plain verification lists.

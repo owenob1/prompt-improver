@@ -18,7 +18,7 @@ The canonical template for improved prompts. Not every section is required — u
 
 <done>{observable finish line. One sentence.}</done>
 
-<!-- Gaps that change the result, with provenance. Omit only when the request leaves nothing open. -->
+<!-- Gaps in what the result must be, with provenance. Design choices go in <approach>. Omit only when the request leaves nothing open. -->
 <assumptions>
   <assumption status="confirmed">{fact} (source: {the request / CLAUDE.md / the user})</assumption>
   <assumption status="default" category="{ordering}">{proposed default}. Reason: {one line}</assumption>

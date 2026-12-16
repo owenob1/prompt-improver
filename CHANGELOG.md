@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added (v2: skill 1.2.0, MCP server 2.1.0)
+- **Design choices stay in `<approach>`.** `<assumptions>` holds what the result must be; how to build it (where the fix goes, which mechanism) is stated in `<approach>` with the rejected alternative.
 - **Ambiguity audit and clarifying questions.** Every spec now carries an `<assumptions>` block that lists each gap the request leaves open as `confirmed`, `default` or `ask`. With two or more `ask` items, the host asks the user before any work starts: the MCP server sends an elicitation form (or tells the agent to ask in chat), folds the answers back, and asks at most twice. `validate_prompt` returns them as `open_questions`.
 - **Acceptance criteria in EARS form** ("When …, the system shall …"), with a warning for weak modals (should, may, might, could) inside `<acceptance_criteria>`.
 - **Test protection.** A spec that runs tests must say they may not be skipped, loosened or special-cased to get a pass; the validator warns otherwise.
