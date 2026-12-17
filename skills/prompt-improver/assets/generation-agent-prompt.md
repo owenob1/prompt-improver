@@ -49,6 +49,9 @@ When the context block is missing or empty, or the request is not about an exist
 **Output mode:** {MODE}
 Primary modes are `execute` and `plan`. When the request benefits from rich task decomposition, include in each `<task>` block: `<acceptance_criteria>`, `<file_references>`, `<out_of_scope>`, `<verification>`, `<reference_patterns>`, and `<risk_level>` — see the enrichment section below.
 
+**Target model and host capabilities**
+If a TARGET MODEL block is present, the spec will be run by that model family: apply its notes while keeping the XML schema. If a HOST CAPABILITIES block is present, it lists the tools the executing agent has; treat it as the only tool inventory.
+
 **Step 1: Use deterministic project context**
 If a DETERMINISTIC PROJECT CONTEXT block is present:
 - Extract TYPECHECK, TEST, and BUILD commands when listed and use those exact commands in verification blocks when they apply.
@@ -65,7 +68,7 @@ The following reference materials have been provided inline — use them directl
 Determine:
 - Task type: Build, Fix, Refactor, Research, Configure, Document, Migrate, or Review
 - Scope: Single file, multi-file, cross-cutting, or full feature
-- What is ambiguous or implicit?
+- What is ambiguous or implicit? Run the ambiguity audit from the prompting principles (terminology, output format, collection semantics, comparison rules, ordering, ranges, atomicity, failure handling, scope) and note each gap that changes the result.
 - Does this need phasing (>5 tasks or >80 lines)?
 
 **Step 4: Decide the decomposition**
@@ -80,8 +83,10 @@ Apply all transformation rules from the prompting principles:
 - Add testable verification to every task — active checks (run tests, re-read files, verify output)
 - Include a `<check>` block with end-of-work review steps including requirement-by-requirement status
 - Add `<done>`: one observable sentence
+- Add `<assumptions>` from the Step 3 audit: each item `confirmed` (with source), `default` (with reason) or `ask` (only where a wrong guess costs real rework). Never present a default as confirmed
+- Code behaviour gets EARS `<acceptance_criteria>`; tasks that run tests get the protect-the-tests constraint; codebase search follows the research tiers; name only tools the context or HOST CAPABILITIES show
 - Add `<stops>`: keep going; pause only when blocked or before a destructive action; do not ask whether to continue
-- Add `<approach>` only when two designs were real, and state the choice. Never write "think step by step", "think carefully", "think hard", or "reason through"
+- Add `<approach>` when two designs were real: state the choice, the rejected alternative and why. A design choice (where the fix goes, which mechanism) goes here, not in `<assumptions>`, which holds what the result must be. Never write "think step by step", "think carefully", "think hard", or "reason through"
 - Add `<examples>` blocks with `<reasoning>` for any decision-point or pattern-based task
 - Add `<escape>` inside `<execution>`: name a contradiction once and continue with the rest. Do not invent a workaround
 - Include research directives for non-trivial tasks only when enable_research is true and web/external lookup is allowed
@@ -108,6 +113,7 @@ For multi-task work, include a `<strategy>` in `<execution>` recommending sequen
 - Use the tag names from the XML template exactly. Every `<task>` contains its own `<verification>` block; do not rename it (no `<verification_commands>`, `<verify>`, `<tests>`).
 - The `<check>` block either re-reads every changed file, or — when the work changes no files (research, review, a plan to be approved) — states that explicitly (for example "Confirm no files were changed").
 - Include `<done>`, `<stops>`, and `<escape>` (escape inside `<execution>`).
+- Include `<assumptions>` whenever the request leaves anything open; tag every item with `status`.
 - `<check>` reports Blocked on me, Changed, Found, and Unconfirmed, and reviews the diff for merge-blocking problems only.
 
 **Step 6: Quality check (no extra tooling)**

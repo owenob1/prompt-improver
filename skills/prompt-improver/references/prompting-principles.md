@@ -1,21 +1,22 @@
 # Prompting Principles for Claude Code
 
-Rules applied when transforming raw input into structured prompts. Based on Anthropic's official documentation, production system prompt analysis, and Claude 4.6 best practices.
+Rules applied when transforming raw input into structured prompts. Based on Anthropic's official documentation, production system prompt analysis, and current Claude, GPT and Gemini prompting guidance.
 
 ## Hierarchy of impact
 
 From highest to lowest leverage:
 
 1. **Verification + self-check** — Claude performs dramatically better when it checks its own work. Every task needs `<verification>`, every prompt needs a `<check>` block.
-2. **Few-shot examples with reasoning** — The single most effective steering tool. Include `<examples>` with `<reasoning>` blocks for any task involving patterns, decisions, or format choices. An instruction with a worked example is more powerful than the same instruction with CRITICAL capitalisation but no example.
-3. **A committed choice** — `<approach>` states the decision when two designs were real. Do not ask the agent to reason through it. An open question is worse than no block.
-4. **Escape and stops** — `<escape>` names a contradiction once and continues. `<stops>` says to keep going, and to pause only when blocked or before a destructive action.
-5. **Research directives** — Search online and explore the codebase before coding. The cost of verifying is near-zero; the cost of stale assumptions is high.
-6. **Task decomposition** — One task per block, sequenced with dependencies.
-7. **Concrete specifications** — Numbers, formats, breakpoints, file paths.
-8. **Code references** — "Follow the pattern in X" beats describing the pattern.
-9. **Data-first ordering** — Put longform data at the top, queries at the end. Up to 30% quality improvement with complex multi-document inputs.
-10. **Constraints** — Task-specific constraints that prevent likely failure modes for *this* task. Not generic boilerplate.
+2. **Ambiguity audit** — Name what the request leaves open in `<assumptions>`, each item confirmed, defaulted or asked. Underspecified requests cost more accuracy than any wording fix recovers.
+3. **Few-shot examples with reasoning** — The single most effective steering tool. Include `<examples>` with `<reasoning>` blocks for any task involving patterns, decisions, or format choices. An instruction with a worked example is more powerful than the same instruction with CRITICAL capitalisation but no example.
+4. **A committed choice** — `<approach>` states the decision when two designs were real. Do not ask the agent to reason through it. An open question is worse than no block.
+5. **Escape and stops** — `<escape>` names a contradiction once and continues. `<stops>` says to keep going, and to pause only when blocked or before a destructive action.
+6. **Research directives** — Look up facts that change, and search the codebase in tiers, before coding. The cost of verifying is near-zero; the cost of stale assumptions is high.
+7. **Task decomposition** — One task per block, sequenced with dependencies.
+8. **Concrete specifications** — Numbers, formats, breakpoints, file paths.
+9. **Code references** — "Follow the pattern in X" beats describing the pattern.
+10. **Data-first ordering** — Put longform data at the top, queries at the end. Up to 30% quality improvement with complex multi-document inputs.
+11. **Constraints** — Task-specific constraints that prevent likely failure modes for *this* task. Not generic boilerplate.
 
 ## Emphasis mechanisms
 
@@ -319,18 +320,7 @@ Every `<execution>` block should include an escape clause:
 
 ### Calibrate emphasis to model and severity
 
-Claude 4.6 is more responsive to system prompts and may overtrigger on aggressive emphasis. Apply emphasis based on both model version and rule severity:
-
-```
-For Claude 4.6+:
-  - Test whether lighter emphasis achieves the same compliance
-  - "Where you might have said 'CRITICAL: You MUST use this tool when...',
-    you can use more normal prompting like 'Use this tool when...'"
-
-Exception — safety and CRITICAL rules:
-  - Use full emphasis regardless of model version
-  - The risk of undertriggering on a safety rule outweighs overtriggering
-```
+Current Claude models follow calm instructions and over-trigger on aggressive emphasis; GPT and Gemini behave the same way. Use plain imperatives, and keep full emphasis only for safety rules, where under-triggering costs more than over-triggering.
 
 | Instead of | Write | Exception |
 |------------|-------|-----------|
@@ -422,6 +412,37 @@ Rules:
 - `<verification>` blocks contain only runnable commands. Not "review the code and confirm it looks correct."
 - Repetitive file operations use scripts, not AI-driven file-by-file editing.
 
+### Audit ambiguity before writing
+
+Coding models fill gaps silently, then write tests that pass against their own guess; they rarely ask once two or more details are missing (ClarifyCodeBench, arXiv 2607.00711). Check the request for gaps in: terminology, output format, collection semantics (duplicates, empties, nulls), comparison rules (case, locale), ordering and tie-breaks, ranges and index bases, atomicity and retries, failure handling, scope.
+
+Record each gap that changes the result as one `<assumption>` in `<assumptions>`:
+- `status="confirmed"`: stated by the request, the context or the user. Name the source.
+- `status="default"`: a default the spec proposes, with a one-line reason a reviewer can overturn.
+- `status="ask"`: a wrong guess would cost real rework (one-way-door design, data loss, a public API shape). One short question with the likely answers.
+
+Two or more `ask` items mean the host asks the user before executing, so keep `ask` for gaps that block and state defaults for the rest. Skip categories that do not apply.
+
+`<assumptions>` holds what the request leaves open about the *result*: what it must do. How to build it is a design choice and belongs in `<approach>`: where the fix goes, which of two mechanisms to use, which layer owns a check. When the spec picks between two real designs, state the choice and the rejected alternative in `<approach>`, even when an assumption covers the requirement behind it.
+
+### Acceptance criteria in EARS form
+
+For behaviour a code change adds or fixes, write each criterion as one EARS clause with one `SHALL` and an observable oracle (exit code, HTTP status, quoted message, number with unit, file that exists): `The <system> SHALL …`, `WHEN <trigger>, the <system> SHALL …`, `WHILE <state>, …`, `IF <condition>, THEN the <system> SHALL …`, `WHERE <feature>, …`. No `should`, `may` or `might`: use `SHALL` or move the gap to `<assumptions>`. One behaviour per clause. Docs, research, config and non-code deliverables keep plain verification lists.
+
+### Protect the tests
+
+Agents pressed to pass make the tests pass instead of the code correct. Every task that runs tests gets a constraint like: "Tests check correctness. Implement the general logic, and do not delete, skip or loosen existing assertions to get a pass; if a test is wrong, report it instead of changing it."
+
+### Keep the spec durable and small
+
+A spec states intent, boundaries and acceptance criteria; line-by-line implementation steps go stale. Aim for one page: 5 to 10 criteria, out-of-scope, verification commands. For existing code, describe the change as a delta.
+
+### Ground codebase research in tiers
+
+Give the executor the cheapest search that answers the question: (1) agent instruction files (`AGENTS.md`, `CLAUDE.md`, nested ones); (2) one batch of targeted searches, stopping once the target files are known; (3) language-server or symbol tools only for renames, shared interfaces, cross-file refactors or repositories over about 20,000 lines, where reference completeness matters and text search misses call sites. Name only tools the context or the host's capability list shows; a deferred tool gets "load it through tool search first"; a missing one becomes a manual verification step.
+
+For long or multi-agent runs, add `<context_discipline>` (see the XML template).
+
 ## Trust hierarchy for autonomous agents
 
 When building prompts for agents that take real-world actions, declare the trust model:
@@ -500,16 +521,6 @@ Applied on top of the rules above. The emitted XML stays the same schema.
 - End the run with Blocked on me, Changed, Found, Unconfirmed. Unconfirmed includes where you looked.
 - More than three tasks, or an audit or migration: one subagent per independent unit, check its evidence, and keep the checklist in TASKS.md because older turns get summarized.
 - Name a visual style to leave out only when the user named it.
-
-## Claude 4.6 specifics
-
-- More responsive to system prompts — may overtrigger on aggressive emphasis
-- Test whether lighter emphasis achieves the same compliance before using CRITICAL/MUST
-- Exception: safety rules keep full emphasis regardless of model version
-- Prefer positive framing for outputs, negative framing for hard prohibitions
-- Structured reasoning via `<approach>` blocks improves output quality
-- Native adaptive thinking replaces external reasoning tool dependencies
-- Needs less hand-holding but clear scope boundaries
 
 ## Prompt sizing
 

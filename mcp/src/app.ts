@@ -1,10 +1,13 @@
 import { createMcpHandler } from '@modelcontextprotocol/server';
 import { PACK } from './generated/pack.js';
+import { setStateKey } from './handle.js';
 import { createServer, SERVER_NAME, SERVER_VERSION } from './server.js';
 
 export interface Env {
   /** When set, /mcp requires `Authorization: Bearer <AUTH_TOKEN>` (same as the previous worker). */
   AUTH_TOKEN?: string;
+  /** HMAC key (at least 32 bytes) that signs improve → validate handles. Unset: handles are unsigned. */
+  STATE_KEY?: string;
   /** The static info page (site/dist), served through Workers static assets. Absent in unit tests. */
   ASSETS?: { fetch(request: Request): Promise<Response> };
 }
@@ -93,6 +96,12 @@ async function route(request: Request, env: Env, url: URL): Promise<Response> {
     if (!timingSafeEqual(auth, `Bearer ${env.AUTH_TOKEN}`)) {
       return new Response('Unauthorized', { status: 401, headers: { 'WWW-Authenticate': 'Bearer' } });
     }
+  }
+  try {
+    await setStateKey(env.STATE_KEY);
+  } catch (error) {
+    console.error('mcp: STATE_KEY ignored:', (error as Error).message);
+    await setStateKey(undefined);
   }
   return mcp.fetch(request);
 }

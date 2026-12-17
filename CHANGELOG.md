@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added (v2: skill 1.2.0, MCP server 2.1.0)
+- **Design choices stay in `<approach>`.** `<assumptions>` holds what the result must be; how to build it (where the fix goes, which mechanism) is stated in `<approach>` with the rejected alternative.
+- **Ambiguity audit and clarifying questions.** Every spec now carries an `<assumptions>` block that lists each gap the request leaves open as `confirmed`, `default` or `ask`. With two or more `ask` items, the host asks the user before any work starts: the MCP server sends an elicitation form (or tells the agent to ask in chat), folds the answers back, and asks at most twice. `validate_prompt` returns them as `open_questions`.
+- **Acceptance criteria in EARS form** ("When …, the system shall …"), with a warning for weak modals (should, may, might, could) inside `<acceptance_criteria>`.
+- **Test protection.** A spec that runs tests must say they may not be skipped, loosened or special-cased to get a pass; the validator warns otherwise.
+- **Target model notes.** `--target-model <id>` / `target:<id>` / the `target_model` setting, and `target_model` on `improve_prompt`, add short Claude, GPT or Gemini prompting notes (`assets/target-notes/`) for the model that will carry out the spec.
+- **Capability-aware specs (MCP).** `improve_prompt` takes `capabilities`, the caller's tool inventory, and the spec is told to name only those tools; `validate_prompt` warns when it names a known tool that is missing.
+- **Tools on PATH.** `gather-context.sh` reports which common tools (rg, fd, gh, jq, node, uv, docker, wrangler, …) are installed, by fixed `command -v` probes.
+- **Benchmark harness.** `bench/run.sh`, `bench/judge.sh` and `bench/report.sh` run a 30-request corpus through the generator and judge two runs blind, in both orders.
+
+### Security
+- **Hidden Unicode Tag characters** (U+E0000 to U+E007F) are stripped from requests and context in both the bash assembler and the MCP server, with a note; Markdown remote images in a request are flagged.
+- **Signed MCP handles.** With the `STATE_KEY` secret set, handles carry an HMAC-SHA256 tag and a forged or edited handle is refused.
+
+### Changed
+- `references/prompting-principles.md` follows current Claude, GPT and Gemini guidance: new sections on ambiguity, EARS, test protection, durable specs and tiered codebase research; the Claude 4.6-specific section and the calm-language example are removed (the examples are renumbered; "No project context" is now Example 8).
+
 ### Changed
 - **Deploys run on Cloudflare Workers Builds.** The GitHub `mcp-deploy.yml` workflow is removed; it never ran because the repository had no Cloudflare secrets.
 

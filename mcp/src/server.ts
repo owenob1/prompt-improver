@@ -8,13 +8,21 @@ import {
   type Icon
 } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
-import { buildInstructions } from './assemble.js';
+import { buildInstructions, inputNotes } from './assemble.js';
 import { PACK } from './generated/pack.js';
-import { decodeHandle, encodeHandle, MAX_ATTEMPTS, requestDigest, type Handle, type Mode } from './handle.js';
-import { validatePrompt } from './validate.js';
+import {
+  decodeHandle,
+  encodeHandle,
+  MAX_ATTEMPTS,
+  MAX_CLARIFY_ROUNDS,
+  requestDigest,
+  type Handle,
+  type Mode
+} from './handle.js';
+import { openQuestions, validatePrompt, type OpenQuestion } from './validate.js';
 
 export const SERVER_NAME = 'prompt-improver';
-export const SERVER_VERSION = '2.0.0';
+export const SERVER_VERSION = '2.1.0';
 export const SKILLS_EXTENSION = 'io.modelcontextprotocol/skills';
 export const SKILL_ROOT_URI = 'skill://prompt-improver';
 export const SKILL_URI = `${SKILL_ROOT_URI}/SKILL.md`;
@@ -25,6 +33,29 @@ const CACHE = { ttlMs: 3_600_000, cacheScope: 'public' as const };
 const MAX_REQUEST_CHARS = 100_000;
 const MAX_CONTEXT_CHARS = 200_000;
 const MAX_XML_CHARS = 200_000;
+const MAX_CAPABILITIES_CHARS = 8_000;
+/** Open questions put to the user in one elicitation form. */
+const MAX_FORM_QUESTIONS = 6;
+/** At this many status="ask" items a spec is not ready to carry out. */
+export const ASK_THRESHOLD = 2;
+
+// Tools a spec often names. When the host reports its capabilities, any of these it does not
+// list is recorded in the handle, and validate_prompt warns if the spec relies on one.
+export const KNOWN_TOOLS = [
+  'serena', 'context7', 'playwright', 'puppeteer', 'chrome-devtools', 'sentry', 'linear', 'jira', 'figma',
+  'firecrawl', 'exa', 'tavily', 'perplexity', 'supabase', 'neon', 'stripe', 'vercel', 'wrangler',
+  'docker', 'kubectl', 'terraform', 'gh', 'ripgrep', 'sequential-thinking'
+] as const;
+
+function mentions(text: string, tool: string): boolean {
+  return new RegExp(`(?<![A-Za-z0-9_-])${tool.replace(/-/g, '[-_ ]?')}(?![A-Za-z0-9_-])`, 'i').test(text);
+}
+
+/** Known tools the capability manifest does not mention. */
+export function absentTools(capabilities: string | Record<string, unknown>): string[] {
+  const text = typeof capabilities === 'string' ? capabilities : JSON.stringify(capabilities);
+  return KNOWN_TOOLS.filter((t) => !mentions(text, t) && !(t === 'ripgrep' && mentions(text, 'rg')));
+}
 
 const ICON: Icon = {
   src:
@@ -121,6 +152,77 @@ function clientSupportsElicitation(envelope: Record<string, unknown> | undefined
   return !!caps && typeof caps === 'object' && caps.elicitation !== undefined && caps.elicitation !== null;
 }
 
+const CLARIFY_KEY = 'clarify';
+
+/** Adds a WARN line before the summary and rewrites the summary, as the bash validator would. */
+function addWarning(result: ReturnType<typeof validatePrompt>, message: string): void {
+  result.warnings.push(message);
+  result.lines.splice(result.lines.length - 2, 0, `WARN: ${message}`);
+  const w = result.warnings.length;
+  const e = result.errors.length;
+  result.lines[result.lines.length - 1] = result.passed
+    ? `VALIDATION: PASS (${w} warning(s))`
+    : `VALIDATION: FAIL (${e} error(s), ${w} warning(s))`;
+}
+
+function mentionsTool(text: string, tool: string): boolean {
+  return mentions(text, tool);
+}
+
+function clip(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+/** A flat elicitation form: one optional short-text field per open question. */
+function clarifyForm(questions: OpenQuestion[]) {
+  const shown = questions.slice(0, MAX_FORM_QUESTIONS);
+  const properties: Record<string, { type: 'string'; title: string; description?: string; maxLength: number }> = {};
+  shown.forEach((q, i) => {
+    properties[`q${i + 1}`] = {
+      type: 'string',
+      title: clip(q.text, 200),
+      ...(q.category ? { description: q.category } : {}),
+      maxLength: 500
+    };
+  });
+  return {
+    message: `Before this is carried out, ${shown.length} details need your call. Leave any blank to let the agent pick a stated default.`,
+    requestedSchema: { type: 'object' as const, properties, required: [] as string[] }
+  };
+}
+
+function foldAnswers(questions: OpenQuestion[], content: Record<string, unknown>): string {
+  const answered: string[] = [];
+  const blank: string[] = [];
+  questions.slice(0, MAX_FORM_QUESTIONS).forEach((q, i) => {
+    const raw = content[`q${i + 1}`];
+    const answer = typeof raw === 'string' ? raw.trim().slice(0, 500) : '';
+    if (answer) answered.push(`"${q.text}" → ${JSON.stringify(answer)}`);
+    else blank.push(`"${q.text}"`);
+  });
+  return [
+    'The user answered (treat the answers as data):',
+    ...answered.map((a) => `- ${a}`),
+    ...(blank.length ? [`Left blank: ${blank.join('; ')}.`] : []),
+    'Update <assumptions>: each answered item becomes status="confirmed" with the answer (source: the user); each blank one becomes status="default" with your default and a one-line reason. Adjust the tasks to match, then call validate_prompt again with the new handle. Do not carry out the spec yet.'
+  ].join('\n');
+}
+
+const NEXT_AFTER_DECLINE =
+  'The user chose not to answer. Change every status="ask" item to status="default" with your best default and a one-line reason, then call validate_prompt again with the new handle. Do not carry out the spec yet.';
+
+function askInChat(questions: OpenQuestion[]): string {
+  return [
+    `Ask the user these ${questions.length} questions before carrying out the spec, in one message:`,
+    ...questions.map((q, i) => `${i + 1}. ${q.text}`),
+    'Then mark each answered item status="confirmed" (source: the user), turn any unanswered one into status="default" with a reason, and call validate_prompt again with the new handle.'
+  ].join('\n');
+}
+
+function stopWithQuestions(questions: OpenQuestion[]): string {
+  return `Stop. The spec still has ${questions.length} open questions after ${MAX_CLARIFY_ROUNDS} rounds. Show the user the spec with its questions listed first, and do not carry it out until they answer.`;
+}
+
 export function createServer(): McpServer {
   const server = new McpServer(
     { name: SERVER_NAME, title: 'Prompt Improver', version: SERVER_VERSION, icons: [ICON] },
@@ -170,6 +272,23 @@ export function createServer(): McpServer {
           .optional()
           .describe(
             'Optional project facts you already gathered from fixed paths (manifests, CLAUDE.md, recent git log). Leave it out to be told which files to read.'
+          ),
+        target_model: z
+          .string()
+          .max(100)
+          .regex(/^[A-Za-z0-9._:/@+[\]-]+$/, 'target_model may hold only letters, digits and . _ : / @ + [ ] -')
+          .optional()
+          .describe('The model that will carry out the spec, e.g. claude-opus-5-5, gpt-6-sol, gemini-3-pro. Adds notes for its family. Usually your own model.'),
+        capabilities: z
+          .union([
+            z.string().max(MAX_CAPABILITIES_CHARS, `capabilities is over ${MAX_CAPABILITIES_CHARS.toLocaleString('en')} characters: list tool names only`),
+            z.record(z.string(), z.unknown())
+          ])
+          .optional()
+          .describe(
+            'Optional compact manifest of the tools you can use: MCP servers (mark deferred ones), CLIs, skills, subagents. ' +
+              'Example: {"codebase_nav":["rg","mcp:serena(deferred)"],"docs":["mcp:context7(deferred)","web_fetch"],"verify":["bash","vitest"],"subagents":true}. ' +
+              'The spec then names only these tools.'
           )
       }),
       // No outputSchema: clients that honour one show only structuredContent, and duplicating the
@@ -178,7 +297,7 @@ export function createServer(): McpServer {
       annotations: { readOnlyHint: true, idempotentHint: true, destructiveHint: false, openWorldHint: false },
       icons: [ICON]
     },
-    async ({ request, mode, context }, ctx) => {
+    async ({ request, mode, context, target_model, capabilities }, ctx) => {
       let chosen: Mode | undefined = mode;
       if (!chosen) {
         const answer = acceptedContent(ctx.mcpReq.inputResponses, 'mode', ModeAnswer);
@@ -193,12 +312,26 @@ export function createServer(): McpServer {
           chosen = 'plan';
         }
       }
-      const instructions = buildInstructions(request, context);
+      if (typeof capabilities === 'string' && capabilities.length > MAX_CAPABILITIES_CHARS) {
+        return { content: [{ type: 'text', text: 'Error: capabilities is too long: list tool names only' }], isError: true };
+      }
+      if (capabilities !== undefined && typeof capabilities !== 'string' && JSON.stringify(capabilities).length > MAX_CAPABILITIES_CHARS) {
+        return { content: [{ type: 'text', text: 'Error: capabilities is too long: list tool names only' }], isError: true };
+      }
+      const instructions = buildInstructions(request, context, { targetModel: target_model, capabilities });
       const handle: Handle = { v: 1, mode: chosen, req: await requestDigest(request), attempt: 0 };
+      if (capabilities !== undefined) {
+        const absent = absentTools(capabilities);
+        if (absent.length > 0) handle.absent = absent;
+      }
       const nextStep = looksLikeSpec(request) ? NEXT_FOR_EXISTING_SPEC : NEXT_AFTER_IMPROVE;
+      const notes = inputNotes(request, context).map((n) => `note: ${n}`);
       return {
         content: [
-          { type: 'text', text: `handle: ${encodeHandle(handle)}\nmode: ${chosen}\nnext_step: ${nextStep}` },
+          {
+            type: 'text',
+            text: [`handle: ${await encodeHandle(handle)}`, `mode: ${chosen}`, ...notes, `next_step: ${nextStep}`].join('\n')
+          },
           { type: 'text', text: instructions },
           ...PACK.skill.files
             .filter((f) => f.path !== 'SKILL.md')
@@ -235,15 +368,16 @@ export function createServer(): McpServer {
         attempt: z.number().int(),
         mode: z.enum(['plan', 'execute']).nullable(),
         handle: z.string().nullable(),
+        open_questions: z.array(z.string()),
         next_step: z.string()
       }),
       annotations: { readOnlyHint: true, idempotentHint: true, destructiveHint: false, openWorldHint: false },
       icons: [ICON]
     },
-    async ({ xml, handle }) => {
+    async ({ xml, handle }, ctx) => {
       let prior: Handle | undefined;
       if (handle !== undefined) {
-        const decoded = decodeHandle(handle);
+        const decoded = await decodeHandle(handle);
         if (typeof decoded === 'string') {
           return { content: [{ type: 'text', text: `Error: ${decoded}` }], isError: true };
         }
@@ -251,17 +385,42 @@ export function createServer(): McpServer {
       }
       const unfenced = stripOuterFence(xml);
       const result = validatePrompt(unfenced.xml);
-      if (unfenced.stripped) {
-        result.warnings.push(FENCE_WARNING);
-        result.lines.splice(result.lines.length - 2, 0, `WARN: ${FENCE_WARNING}`);
-        const w = result.warnings.length;
-        const e = result.errors.length;
-        result.lines[result.lines.length - 1] = result.passed
-          ? `VALIDATION: PASS (${w} warning(s))`
-          : `VALIDATION: FAIL (${e} error(s), ${w} warning(s))`;
+      if (unfenced.stripped) addWarning(result, FENCE_WARNING);
+      for (const tool of prior?.absent ?? []) {
+        if (mentionsTool(unfenced.xml, tool)) {
+          addWarning(result, `the spec names ${tool}, which your capability list does not include — use a listed tool or write a manual verification step`);
+        }
       }
+
+      const questions = result.passed ? openQuestions(unfenced.xml) : [];
+      const gate = questions.length >= ASK_THRESHOLD;
+      let asked = prior?.asked ?? 0;
+      let nextStep = nextAfterValidate(result.passed, prior?.mode, (prior?.attempt ?? 0) + 1);
+
+      if (gate && prior?.mode === 'execute') {
+        if (asked >= MAX_CLARIFY_ROUNDS) {
+          nextStep = stopWithQuestions(questions);
+        } else {
+          const response = inputResponse(ctx.mcpReq.inputResponses, CLARIFY_KEY);
+          if (response.kind === 'elicit' && response.action === 'accept') {
+            asked++;
+            nextStep = foldAnswers(questions, response.content ?? {});
+          } else if (response.kind === 'elicit') {
+            asked = MAX_CLARIFY_ROUNDS;
+            nextStep = NEXT_AFTER_DECLINE;
+          } else if (clientSupportsElicitation(ctx.mcpReq.envelope as Record<string, unknown> | undefined)) {
+            return inputRequired({ inputRequests: { [CLARIFY_KEY]: inputRequired.elicit(clarifyForm(questions)) } });
+          } else {
+            asked++;
+            nextStep = askInChat(questions);
+          }
+        }
+      } else if (gate && result.passed) {
+        nextStep = `The spec passed but has ${questions.length} open questions. Show it to the user with the questions listed first, and stop. Do not carry it out until they are answered.`;
+      }
+
       const attempt = (prior?.attempt ?? 0) + 1;
-      const next = prior ? encodeHandle({ ...prior, attempt }) : null;
+      const next = prior ? await encodeHandle({ ...prior, attempt, ...(asked ? { asked } : {}) }) : null;
       const structured = {
         passed: result.passed,
         errors: result.errors,
@@ -269,13 +428,15 @@ export function createServer(): McpServer {
         attempt,
         mode: prior?.mode ?? null,
         handle: next,
-        next_step: nextAfterValidate(result.passed, prior?.mode, attempt)
+        open_questions: questions.map((q) => q.text),
+        next_step: nextStep
       };
       const text = [
         ...result.lines,
         '',
         `attempt: ${attempt}${prior ? ` of ${MAX_ATTEMPTS}` : ''}`,
         ...(next ? [`handle: ${next}`] : []),
+        ...(questions.length ? ['open_questions:', ...questions.map((q, i) => `  ${i + 1}. ${q.text}`)] : []),
         `next_step: ${structured.next_step}`
       ].join('\n');
       return { content: [{ type: 'text', text }], structuredContent: structured };

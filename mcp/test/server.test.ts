@@ -120,7 +120,7 @@ describe('improve → validate loop', () => {
     expect(s.next_step).toContain('validate_prompt');
     expect(s.instructions).toContain('<raw-request-to-improve>\nadd a --json flag to export\n</raw-request-to-improve>');
     expect(result.content.filter((c: Json) => c.type === 'resource_link').length).toBe(5);
-    const handle = decodeHandle(s.handle);
+    const handle = await decodeHandle(s.handle);
     expect(handle).toMatchObject({ mode: 'plan', attempt: 0 });
   });
 
@@ -146,7 +146,7 @@ describe('improve → validate loop', () => {
   });
 
   test('stops after three failed validations', async () => {
-    const handle = encodeHandle({ v: 1, mode: 'execute', req: '0123456789abcdef', attempt: 2 });
+    const handle = await encodeHandle({ v: 1, mode: "execute", req: "0123456789abcdef", attempt: 2 });
     const { result } = await call('validate_prompt', { handle, xml: INVALID });
     expect(result.structuredContent.attempt).toBe(3);
     expect(result.structuredContent.next_step).toMatch(/^Stop\./);
@@ -414,9 +414,9 @@ describe('result size', () => {
     const marker = '<raw-request-to-improve>\nadd a --json flag\n</raw-request-to-improve>';
     expect(serialized.split(marker.replace(/\n/g, '\\n')).length - 1).toBe(1);
     expect(result.structuredContent).toBeUndefined();
-    // Claude Code counts text content; the raised limit (200,000) covers it, and it stays under the 80,000 budget.
+    // Claude Code counts text content; the raised limit (200,000) covers it, and it stays under the 84,000 budget (80,000 before the ambiguity, EARS and grounding rules of 2.1.0).
     const textChars = result.content.filter((c: Json) => c.type === 'text').reduce((n: number, c: Json) => n + c.text.length, 0);
-    expect(textChars).toBeLessThan(80_000);
+    expect(textChars).toBeLessThan(84_000);
   });
 
   test('tools/list declares a raised inline limit for improve_prompt', async () => {
@@ -510,12 +510,143 @@ describe('no project context', () => {
     const text = imp(result).instructions;
     expect(text).toContain('look them up in official sources before writing the spec');
     expect(text).toContain('**No project context');
-    expect(text).toContain('Example 9: No project context');
+    expect(text).toContain('Example 8: No project context');
   });
 
   test('an unpinned "latest" without a research block is warned about', async () => {
     const xml = VALID.replace('<task name="fix-settings-path-leak">', '<task name="fix-settings-path-leak">\n  <!-- use the latest jq -->');
     const { result } = await call('validate_prompt', { xml });
     expect(result.structuredContent.warnings).toContain('unpinned "latest" without a <research> step — look the version up and pin it');
+  });
+});
+
+describe('clarification gate (2.1.0)', () => {
+  const ASKS = VALID.replace(
+    '</assumptions>',
+    '  <assumption status="ask" category="ordering">Newest first or oldest first?</assumption>\n  <assumption status="ask" category="atomicity">All or nothing when one file fails?</assumption>\n</assumptions>'
+  );
+  const execHandle = (extra: Json = {}) => encodeHandle({ v: 1, mode: 'execute', req: '0123456789abcdef', attempt: 0, ...extra });
+
+  test('the fixture used here has two open questions', () => {
+    expect(ASKS).toContain('status="ask"');
+  });
+
+  test('execute mode with two open questions asks the user through a form', async () => {
+    const handle = await execHandle();
+    const { result } = await call('validate_prompt', { handle, xml: ASKS }, { elicitation: true });
+    expect(result.resultType).toBe('input_required');
+    const form = result.inputRequests.clarify;
+    expect(form.method).toBe('elicitation/create');
+    expect(Object.keys(form.params.requestedSchema.properties)).toEqual(['q1', 'q2']);
+    expect(form.params.requestedSchema.properties.q1.title).toBe('Newest first or oldest first?');
+  });
+
+  test('accepted answers come back as data to fold into <assumptions>', async () => {
+    const handle = await execHandle();
+    const { result } = await rpc(
+      'tools/call',
+      {
+        name: 'validate_prompt',
+        arguments: { handle, xml: ASKS },
+        inputResponses: { clarify: { action: 'accept', content: { q1: 'Newest first', q2: '' } } }
+      },
+      { elicitation: true }
+    );
+    const s = result.structuredContent;
+    expect(s.next_step).toContain('"Newest first or oldest first?" → "Newest first"');
+    expect(s.next_step).toContain('Left blank: "All or nothing when one file fails?"');
+    expect(s.next_step).toContain('Do not carry out the spec yet');
+    expect(s.open_questions).toHaveLength(2);
+    expect(await decodeHandle(s.handle)).toMatchObject({ asked: 1, attempt: 1 });
+  });
+
+  test('a declined form turns the questions into stated defaults and stops asking', async () => {
+    const handle = await execHandle();
+    const { result } = await rpc(
+      'tools/call',
+      { name: 'validate_prompt', arguments: { handle, xml: ASKS }, inputResponses: { clarify: { action: 'decline' } } },
+      { elicitation: true }
+    );
+    expect(result.structuredContent.next_step).toContain('status="default"');
+    expect(await decodeHandle(result.structuredContent.handle)).toMatchObject({ asked: 2 });
+  });
+
+  test('without elicitation, the agent is told to ask in chat', async () => {
+    const { result } = await call('validate_prompt', { handle: await execHandle(), xml: ASKS });
+    expect(result.structuredContent.next_step).toMatch(/^Ask the user these 2 questions/);
+    expect(result.structuredContent.passed).toBe(true);
+  });
+
+  test('after two rounds it stops instead of asking again', async () => {
+    const { result } = await call('validate_prompt', { handle: await execHandle({ asked: 2 }), xml: ASKS }, { elicitation: true });
+    expect(result.structuredContent.next_step).toMatch(/^Stop\. The spec still has 2 open questions/);
+  });
+
+  test('plan mode lists the questions with the spec instead of asking', async () => {
+    const handle = await encodeHandle({ v: 1, mode: 'plan', req: '0123456789abcdef', attempt: 0 });
+    const { result } = await call('validate_prompt', { handle, xml: ASKS }, { elicitation: true });
+    expect(result.structuredContent.next_step).toContain('questions listed first');
+  });
+
+  test('one open question does not gate', async () => {
+    const one = VALID.replace('</assumptions>', '  <assumption status="ask">One question?</assumption>\n</assumptions>');
+    const { result } = await call('validate_prompt', { handle: await execHandle(), xml: one }, { elicitation: true });
+    expect(result.structuredContent.next_step).toContain('Carry it out now');
+  });
+});
+
+describe('grounding inputs (2.1.0)', () => {
+  test('target_model adds the family notes and capabilities add the tool inventory', async () => {
+    const { result } = await call('improve_prompt', {
+      request: 'rename the export helper',
+      mode: 'plan',
+      target_model: 'gpt-6-sol',
+      capabilities: { codebase_nav: ['rg'], docs: ['mcp:context7(deferred)'] }
+    });
+    const { instructions, handle } = imp(result);
+    expect(instructions).toContain('=== TARGET MODEL: gpt (gpt-6-sol) ===');
+    expect(instructions).toContain('=== HOST CAPABILITIES');
+    expect(instructions).toContain('{"codebase_nav":["rg"],"docs":["mcp:context7(deferred)"]}');
+    const h = (await decodeHandle(handle)) as Json;
+    expect(h.absent).toContain('serena');
+    expect(h.absent).not.toContain('context7');
+    expect(h.absent).not.toContain('ripgrep');
+
+    const xml = VALID.replace('<approach>', '<approach>\n  Use serena find_referencing_symbols before renaming.');
+    const validated = await call('validate_prompt', { handle, xml });
+    expect(validated.result.structuredContent.warnings).toContain(
+      'the spec names serena, which your capability list does not include — use a listed tool or write a manual verification step'
+    );
+  });
+
+  test('an unsafe target_model is rejected', async () => {
+    const res = await call('improve_prompt', { request: 'x', mode: 'plan', target_model: 'opus; rm -rf /' });
+    expect(JSON.stringify(res)).toMatch(/target_model may hold only/);
+  });
+
+  test('hidden Unicode Tag characters are stripped and reported', async () => {
+    const { result } = await call('improve_prompt', { request: 'fix it\u{E0041}\u{E0042} now', mode: 'plan' });
+    expect(result.content[0].text).toContain('note: removed invisible Unicode Tag characters from the input');
+    expect(imp(result).instructions).toContain('<raw-request-to-improve>\nfix it now\n</raw-request-to-improve>');
+  });
+});
+
+describe('signed handles (2.1.0)', () => {
+  const env = { STATE_KEY: 'k'.repeat(40) } as Env;
+  test('with STATE_KEY, handles are signed and a tampered one is refused', async () => {
+    const first = await rpc('tools/call', { name: 'improve_prompt', arguments: { request: 'x', mode: 'execute' } }, { env });
+    const handle = imp(first.result).handle;
+    expect(handle).toMatch(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{22}$/);
+    const ok = await rpc('tools/call', { name: 'validate_prompt', arguments: { handle, xml: VALID } }, { env });
+    expect(ok.result.structuredContent.passed).toBe(true);
+
+    const [body] = handle.split('.');
+    const forged = `${body}.${'A'.repeat(22)}`;
+    const bad = await rpc('tools/call', { name: 'validate_prompt', arguments: { handle: forged, xml: VALID } }, { env });
+    expect(bad.result.isError).toBe(true);
+    expect(bad.result.content[0].text).toContain('signature does not match');
+
+    const unsigned = await rpc('tools/call', { name: 'validate_prompt', arguments: { handle: body, xml: VALID } }, { env });
+    expect(unsigned.result.isError).toBe(true);
   });
 });

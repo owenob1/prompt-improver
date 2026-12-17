@@ -1007,6 +1007,55 @@ else
 fi
 rm -rf "$_iso"
 
+echo ""
+echo "[25] ambiguity audit, EARS, test protection, sanitising and target notes"
+_out=$(_vd '<task id="1"><verification>bash -n x</verification></task>
+<check>Re-read every changed file.</check>')
+[[ "$_out" == *"no <assumptions> block"* ]] && ok "missing <assumptions> warns" || bad "missing assumptions: no warning"
+_out=$(_vd '<assumptions>
+  <assumption status="ask" category="ordering">Newest first or oldest first?</assumption>
+  <assumption status="ask" category="atomicity">All or nothing?</assumption>
+  <assumption status="default">UTC. Reason: server stores UTC</assumption>
+</assumptions>
+<task id="1"><verification>bash -n x</verification></task>
+<check>Re-read every changed file.</check>')
+[[ "$_out" == *"PASS: assumptions block present"* && "$_out" == *"2 open questions in <assumptions>"* ]] && ok "two ask items warn to ask the user first" || bad "ask count: $(grep -i assumption <<<"$_out")"
+_out=$(_vd '<assumptions><assumption status="ask">One question?</assumption></assumptions>
+<task id="1"><verification>bash -n x</verification></task>
+<check>Re-read every changed file.</check>')
+[[ "$_out" != *"open questions in <assumptions>"* ]] && ok "one ask item does not block" || bad "one ask item warned"
+_out=$(_vd '<task id="1"><acceptance_criteria>
+  - WHEN the file is empty, the loader should return an empty config.
+</acceptance_criteria><verification>bash -n x</verification></task>
+<check>Re-read every changed file.</check>')
+[[ "$_out" == *"weak modal"* ]] && ok "should in acceptance criteria warns" || bad "weak modal: no warning"
+_out=$(_vd '<task id="1"><acceptance_criteria>
+  - WHEN the file is empty, the loader SHALL return an empty config and exit 0.
+</acceptance_criteria><verification>bash -n x</verification></task>
+<check>Re-read every changed file. The user should see this.</check>')
+[[ "$_out" != *"weak modal"* ]] && ok "SHALL criteria pass; should outside the block is ignored" || bad "weak modal false positive"
+_out=$(_vd '<task id="1"><verification>npm test</verification></task>
+<check>Re-read every changed file.</check>')
+[[ "$_out" == *"does not protect them"* ]] && ok "test-running spec without protection warns" || bad "test protection: no warning"
+_out=$(_vd '<constraints>- Do not delete or loosen existing assertions to get a pass.</constraints>
+<task id="1"><verification>npm test</verification></task>
+<check>Re-read every changed file.</check>')
+[[ "$_out" != *"does not protect them"* ]] && ok "test protection clause recognised" || bad "test protection clause missed"
+_out=$(printf 'fix it\363\240\201\201\363\240\200\240 please' | bash scripts/assemble-generation-prompt.sh --raw-input-file - 2>"$T/asm.err")
+if [[ "$_out" == *"fix it please"* ]] && grep -q 'removed invisible Unicode Tag' "$T/asm.err"; then
+  ok "Unicode Tag characters are stripped from the request"
+else
+  bad "tag characters not stripped"
+fi
+_out=$(PROMPT_IMPROVER_TARGET_MODEL=gpt-6-sol bash scripts/assemble-generation-prompt.sh "x" 2>/dev/null)
+[[ "$_out" == *"=== TARGET MODEL: gpt (gpt-6-sol) ==="* ]] && ok "target_model adds the family notes" || bad "target notes missing"
+_out=$(PROMPT_IMPROVER_TARGET_MODEL=some-local-model bash scripts/assemble-generation-prompt.sh "x" 2>/dev/null)
+[[ "$_out" != *"=== TARGET MODEL:"* ]] && ok "unknown target family adds no notes" || bad "notes added for an unknown family"
+_out=$(PROMPT_IMPROVER_TARGET_MODEL='opus;rm' bash scripts/assemble-generation-prompt.sh "x" 2>&1)
+[[ "$_out" != *"=== TARGET MODEL:"* && "$_out" == *"ignoring unsafe target_model"* ]] && ok "unsafe target_model is ignored" || bad "unsafe target_model accepted"
+bash scripts/gather-context.sh . >"$T/ctx25.out" 2>&1 || true
+grep -q '^--- TOOLS ON PATH ---' "$T/ctx25.out" && ok "gather-context lists tools on PATH" || bad "tools probe missing"
+
 # Optional: gather-context should not crash
 echo ""
 echo "[extra] gather-context.sh"

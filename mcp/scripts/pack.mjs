@@ -100,6 +100,25 @@ function frontmatter(text, label) {
   return data;
 }
 
+// Per-family notes the assembler adds for target_model, and the model-name patterns it uses
+// (via infer_backend_for_model) to pick the family.
+function targetNotes() {
+  const dir = join(SKILL_ROOT, 'assets/target-notes');
+  const notes = {};
+  for (const name of readdirSync(dir).filter((n) => n.endsWith('.md')).sort()) {
+    notes[name.slice(0, -3)] = readFileSync(join(dir, name), 'utf8');
+  }
+  if (Object.keys(notes).length === 0) fail('no target notes found');
+  return notes;
+}
+
+function modelPatterns() {
+  const defaults = JSON.parse(readFileSync(join(SKILL_ROOT, 'config/runtime-defaults.json'), 'utf8'));
+  const patterns = defaults.model_backend_patterns;
+  if (!Array.isArray(patterns) || patterns.length === 0) fail('runtime-defaults.json has no model_backend_patterns');
+  return patterns.map((p) => ({ backend: p.backend, patterns: p.patterns }));
+}
+
 const template = splitTemplate(assembleTemplate());
 const files = skillFiles();
 const upstream = frontmatter(readFileSync(join(SKILL_ROOT, 'SKILL.md'), 'utf8'), 'skills/prompt-improver/SKILL.md');
@@ -107,6 +126,8 @@ const pack = {
   skillVersion: String(upstream.metadata?.version ?? 'unknown'),
   template,
   probes: contextProbes(),
+  targetNotes: targetNotes(),
+  modelPatterns: modelPatterns(),
   skill: { frontmatter: frontmatter(files[0].text, 'mcp/skill/SKILL.md'), files }
 };
 

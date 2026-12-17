@@ -7,7 +7,7 @@
   "tags": ["prompting", "workflow", "agent-skills"],
   "status": "live",
   "visibility": "public",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "homepage": "https://prompt-improver.oweninnes.com/",
   "source": { "repo": "owenob1/prompt-improver", "show": true },
   "surfaces": [
