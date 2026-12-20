@@ -631,7 +631,23 @@ for _phr in "Before presenting the plan, confirm every path was read." "Confirm 
 </check>")
   [[ "$_out" == *"VALIDATION: PASS"* ]] && ok "read-only/re-check phrasing accepted: ${_phr:0:40}" || bad "check phrasing rejected: $_phr"
 done
+# "Latest" changes over time: without a <research> step the spec asserts a version from memory.
+_out=$(_vd '<task id="1"><description>Install the latest Astro</description><verification>bash -n x</verification></task>
+<check>Re-read every changed file.</check>')
+[[ "$_out" == *'unpinned "latest" without a <research> step'* ]] && ok "unpinned \"latest\" without <research> warns" || bad "latest without research: no warning"
+_out=$(_vd '<research>Look up the current astro version (npm view astro version) and pin it.</research>
+<task id="1"><description>Install the latest Astro at the pinned version</description><verification>bash -n x</verification></task>
+<check>Re-read every changed file.</check>')
+[[ "$_out" != *'unpinned "latest"'* ]] && ok "\"latest\" with a <research> step does not warn" || bad "latest with research still warned"
+_out=$(_vd '<task id="1"><description>Show the latestness score</description><verification>bash -n x</verification></task>
+<check>Re-read every changed file.</check>')
+[[ "$_out" != *'unpinned "latest"'* ]] && ok "\"latestness\" is not the word latest" || bad "latest matched inside another word"
 _gen=$(cat assets/generation-agent-prompt.md)
+if [[ "$_gen" != *'**No project context'* ]]; then
+  bad "generator prompt lost the no-project-context research rules"
+else
+  ok "generator prompt routes missing context to <research>"
+fi
 if [[ "$_gen" == *'`<verification_commands>` —'* ]] || [[ "$_gen" != *'Every `<task>` contains its own `<verification>` block'* ]]; then
   bad "generator prompt still instructs a tag the validator does not count"
 else
@@ -993,7 +1009,55 @@ fi
 rm -rf "$_iso"
 
 echo ""
-echo "[25] EXPERIMENTAL Jev v2 fast path (stub /systemone API)"
+echo "[25] ambiguity audit, EARS, test protection, sanitising and target notes"
+_out=$(_vd '<task id="1"><verification>bash -n x</verification></task>
+<check>Re-read every changed file.</check>')
+[[ "$_out" == *"no <assumptions> block"* ]] && ok "missing <assumptions> warns" || bad "missing assumptions: no warning"
+_out=$(_vd '<assumptions>
+  <assumption status="ask" category="ordering">Newest first or oldest first?</assumption>
+  <assumption status="ask" category="atomicity">All or nothing?</assumption>
+  <assumption status="default">UTC. Reason: server stores UTC</assumption>
+</assumptions>
+<task id="1"><verification>bash -n x</verification></task>
+<check>Re-read every changed file.</check>')
+[[ "$_out" == *"PASS: assumptions block present"* && "$_out" == *"2 open questions in <assumptions>"* ]] && ok "two ask items warn to ask the user first" || bad "ask count: $(grep -i assumption <<<"$_out")"
+_out=$(_vd '<assumptions><assumption status="ask">One question?</assumption></assumptions>
+<task id="1"><verification>bash -n x</verification></task>
+<check>Re-read every changed file.</check>')
+[[ "$_out" != *"open questions in <assumptions>"* ]] && ok "one ask item does not block" || bad "one ask item warned"
+_out=$(_vd '<task id="1"><acceptance_criteria>
+  - WHEN the file is empty, the loader should return an empty config.
+</acceptance_criteria><verification>bash -n x</verification></task>
+<check>Re-read every changed file.</check>')
+[[ "$_out" == *"weak modal"* ]] && ok "should in acceptance criteria warns" || bad "weak modal: no warning"
+_out=$(_vd '<task id="1"><acceptance_criteria>
+  - WHEN the file is empty, the loader SHALL return an empty config and exit 0.
+</acceptance_criteria><verification>bash -n x</verification></task>
+<check>Re-read every changed file. The user should see this.</check>')
+[[ "$_out" != *"weak modal"* ]] && ok "SHALL criteria pass; should outside the block is ignored" || bad "weak modal false positive"
+_out=$(_vd '<task id="1"><verification>npm test</verification></task>
+<check>Re-read every changed file.</check>')
+[[ "$_out" == *"does not protect them"* ]] && ok "test-running spec without protection warns" || bad "test protection: no warning"
+_out=$(_vd '<constraints>- Do not delete or loosen existing assertions to get a pass.</constraints>
+<task id="1"><verification>npm test</verification></task>
+<check>Re-read every changed file.</check>')
+[[ "$_out" != *"does not protect them"* ]] && ok "test protection clause recognised" || bad "test protection clause missed"
+_out=$(printf 'fix it\363\240\201\201\363\240\200\240 please' | bash scripts/assemble-generation-prompt.sh --raw-input-file - 2>"$T/asm.err")
+if [[ "$_out" == *"fix it please"* ]] && grep -q 'removed invisible Unicode Tag' "$T/asm.err"; then
+  ok "Unicode Tag characters are stripped from the request"
+else
+  bad "tag characters not stripped"
+fi
+_out=$(PROMPT_IMPROVER_TARGET_MODEL=gpt-6-sol bash scripts/assemble-generation-prompt.sh "x" 2>/dev/null)
+[[ "$_out" == *"=== TARGET MODEL: gpt (gpt-6-sol) ==="* ]] && ok "target_model adds the family notes" || bad "target notes missing"
+_out=$(PROMPT_IMPROVER_TARGET_MODEL=some-local-model bash scripts/assemble-generation-prompt.sh "x" 2>/dev/null)
+[[ "$_out" != *"=== TARGET MODEL:"* ]] && ok "unknown target family adds no notes" || bad "notes added for an unknown family"
+_out=$(PROMPT_IMPROVER_TARGET_MODEL='opus;rm' bash scripts/assemble-generation-prompt.sh "x" 2>&1)
+[[ "$_out" != *"=== TARGET MODEL:"* && "$_out" == *"ignoring unsafe target_model"* ]] && ok "unsafe target_model is ignored" || bad "unsafe target_model accepted"
+bash scripts/gather-context.sh . >"$T/ctx25.out" 2>&1 || true
+grep -q '^--- TOOLS ON PATH ---' "$T/ctx25.out" && ok "gather-context lists tools on PATH" || bad "tools probe missing"
+
+echo "[26] EXPERIMENTAL Jev v2 fast path (stub /systemone API)"
 # A `curl` stub that answers like POST /v1/systemone, keyed by question id.
 # STUB_JEV_MODE: ok | attempts | escalate | complex | nocell | ready | http401 | malformed | timeout
 cat >"$STUB/bin/curl" <<'CURLSTUB'

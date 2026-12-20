@@ -78,6 +78,8 @@ Options:
   --raw-input-file <path|->          Read the request from a file, or stdin with '-'
                                      (use this for text containing $, backticks or quotes)
   --model <id>                       Per-run generator model override (beats settings/env)
+  --target-model <id>                Model that will run the spec (adds its family's notes:
+                                     claude, gpt or gemini). Env: PROMPT_IMPROVER_TARGET_MODEL
   --conversation-summary <text>      Optional session context
   --cwd <dir>                        Project directory (default: pwd). Also selects
                                      <dir>/.prompt-improver/settings.json
@@ -123,6 +125,7 @@ while [[ $# -gt 0 ]]; do
     --cwd) _need_value "$@"; CWD="$2"; shift 2 ;;
     --reference-materials-file) _need_value "$@"; REFERENCE_FILE="$2"; shift 2 ;;
     --model) _need_value "$@"; MODEL_OVERRIDE="$2"; shift 2 ;;
+    --target-model) _need_value "$@"; export PROMPT_IMPROVER_TARGET_MODEL="$2"; shift 2 ;;
     --skip-validate) CLI_SKIP_VALIDATE=true; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown option: $1" >&2; echo "Run with --help for usage." >&2; exit 1 ;;

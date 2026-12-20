@@ -7,6 +7,76 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added (v2: skill 1.2.0, MCP server 2.1.0)
+- **Design choices stay in `<approach>`.** `<assumptions>` holds what the result must be; how to build it (where the fix goes, which mechanism) is stated in `<approach>` with the rejected alternative.
+- **Ambiguity audit and clarifying questions.** Every spec now carries an `<assumptions>` block that lists each gap the request leaves open as `confirmed`, `default` or `ask`. With two or more `ask` items, the host asks the user before any work starts: the MCP server sends an elicitation form (or tells the agent to ask in chat), folds the answers back, and asks at most twice. `validate_prompt` returns them as `open_questions`.
+- **Acceptance criteria in EARS form** ("When …, the system shall …"), with a warning for weak modals (should, may, might, could) inside `<acceptance_criteria>`.
+- **Test protection.** A spec that runs tests must say they may not be skipped, loosened or special-cased to get a pass; the validator warns otherwise.
+- **Target model notes.** `--target-model <id>` / `target:<id>` / the `target_model` setting, and `target_model` on `improve_prompt`, add short Claude, GPT or Gemini prompting notes (`assets/target-notes/`) for the model that will carry out the spec.
+- **Capability-aware specs (MCP).** `improve_prompt` takes `capabilities`, the caller's tool inventory, and the spec is told to name only those tools; `validate_prompt` warns when it names a known tool that is missing.
+- **Tools on PATH.** `gather-context.sh` reports which common tools (rg, fd, gh, jq, node, uv, docker, wrangler, …) are installed, by fixed `command -v` probes.
+- **Benchmark harness.** `bench/run.sh`, `bench/judge.sh` and `bench/report.sh` run a 30-request corpus through the generator and judge two runs blind, in both orders.
+
+### Security
+- **Hidden Unicode Tag characters** (U+E0000 to U+E007F) are stripped from requests and context in both the bash assembler and the MCP server, with a note; Markdown remote images in a request are flagged.
+- **Signed MCP handles.** With the `STATE_KEY` secret set, handles carry an HMAC-SHA256 tag and a forged or edited handle is refused.
+
+### Changed
+- `references/prompting-principles.md` follows current Claude, GPT and Gemini guidance: new sections on ambiguity, EARS, test protection, durable specs and tiered codebase research; the Claude 4.6-specific section and the calm-language example are removed (the examples are renumbered; "No project context" is now Example 8).
+
+### Changed
+- **Deploys run on Cloudflare Workers Builds.** The GitHub `mcp-deploy.yml` workflow is removed; it never ran because the repository had no Cloudflare secrets.
+
+### Security
+- **MCP server dependencies updated.** `@modelcontextprotocol/server` 2.1.0 → 2.4.0 and `zod` → 4.6.7, which clear four high-severity advisories (GHSA-jm63-cq47-j5jp, GHSA-46jr-4wx8-v453, GHSA-rvq5-wwqv-78pq, GHSA-mrhx-c7xc-m3w5). `npm audit --omit=dev` in `mcp/` now reports none.
+
+### Added
+- **Listed on Owen Tools.** `tool.json` describes the tool for [tools.oweninnes.com](https://tools.oweninnes.com), and `.github/workflows/publish-tool.yml` republishes it (with `skills/prompt-improver/SKILL.md`) on each push to `main` that changes either, authenticated by GitHub's OIDC token. No secrets are stored.
+
+### Changed
+- **Info page rebuilt on a written spacing and type spec.**
+  - All spacing, type and measure come from global tokens in `site/src/styles/global.css`, and `npm run check:tokens` (run in CI) rejects arbitrary values, raw colours, inline styles, and numeric spacing or type utilities.
+  - Content lives in one module (`site/src/lib/site.ts`), composed through `Section` and `CodeBlock`.
+  - Dark mode follows the system through CSS only, with no script.
+  - Layout shift measures 0 at 320 to 1280px in both themes, including tab switches and copy clicks.
+- **Light/dark toggle on the info page.** A round button, bottom right on phones and top right from tablet up, that starts on the system theme. A click flips the theme and remembers it; flipping back to match the system forgets the choice again. A saved choice is applied before first paint, so the page never flashes, and colour tokens are now written once each with `light-dark()`.
+- **Endpoint field and code blocks on the info page.** The endpoint URL is a one-line field at every width: a URL longer than the field fades out at the edge and glides across on hover or focus (tap on touch screens), with a sideways scroll instead under reduced motion. Code blocks now sit in a labelled frame (what the snippet is, its language, a copy button), use One Light and One Dark Pro, colour brackets by depth, draw indent guides and number multi-line snippets. The Reference shows the full JSON-RPC request and response for each tool.
+- **Info page redesigned around progressive disclosure and a clearer visual hierarchy.**
+  - Always visible: what it is, the endpoint (the only emphasised container), how to connect, and the three steps.
+  - Behind labelled `<details>` disclosures: each tool's arguments and response, the `next_step` values, and everything the server exposes.
+  - Code is highlighted at build time by Shiki (Astro's `<Code>`) with GitHub light and dark themes, which follow the colour scheme.
+- **`improve_prompt` returns the instructions once, as text, and declares `anthropic/maxResultSizeChars`.** The previous result carried them twice, which pushed it past Claude Code's inline limit.
+
+### Added
+- **No project context now leads to research, not guesses.** Requests with no project context, whether greenfield, from a chat app or a non-code deliverable, are handled like this:
+  - Facts that change over time become `<research>` questions with named sources. That covers versions, setup commands, API shapes, pricing and platform policies.
+  - The first task records and pins the answers, and a verification step checks a pin.
+  - Non-code deliverables get artefact checks (requirement checklist, length limits, links, sourced claims) instead of typecheck and tests.
+  - Supporting changes:
+    - a worked example (Example 9);
+    - a validator warning for an unpinned "latest" with no `<research>` step;
+    - the MCP instructions tell a connected agent that can browse to look facts up before writing the spec.
+- **Hosted MCP server (`mcp/`)**: a Cloudflare Worker on MCP 2026-07-28 that replaces the earlier Workers AI `prompt-improver-mcp`. It makes no model calls:
+  - `improve_prompt` hands the connected agent the same generation prompt the headless generator gets, and asks for the mode through elicitation when the mode is missing.
+  - `validate_prompt` runs a TypeScript port of `validate-prompt.sh` and tells the agent whether to fix and re-validate, show the spec, or carry it out.
+  - It also serves an `improve` prompt, the references as resources, and the workflow as a skill through the MCP Skills extension.
+  - Tests hold both ports byte-identical to the bash scripts. CI runs them, and Cloudflare Workers Builds deploys on merge.
+  - Client coverage:
+    - CORS, with preflight answered before auth;
+    - a `410` pointing HTTP+SSE clients to `/mcp`;
+    - `mode` accepted in any case;
+    - fenced specs unwrapped, with a warning;
+    - already-written specs routed straight to validation;
+    - oversize-input errors that name the fix;
+    - tests for protocol versions 2025-03-26 through 2026-07-28.
+  - It is served at `https://prompt-improver.oweninnes.com/mcp`.
+  - An info page at `/` (`site/`, Astro 7 + shadcn/ui), served from the same worker as static assets.
+    - Crawler blocking: noindex meta tags and an `X-Robots-Tag` header on every response, a `robots.txt` that disallows everything, and a 403 for known crawlers on page paths. `/mcp` stays open to every client.
+  - `improve_prompt` now puts the instructions in `structuredContent` too. Clients that show only structured output (Claude Code among them) were not receiving them. The old worker's Durable Object is deleted, and its AI and D1 bindings are dropped.
+
+### Fixed
+- `scripts/validate-prompt.sh` is executable again.
+
 ### Changed
 - Generated XML follows the Opus 5.5 run rules without naming the product the agent is running in.
 - `<done>` is the observable finish line. `<approach>` states a committed choice and is omitted when there is nothing to choose. It no longer says to reason through the decision.

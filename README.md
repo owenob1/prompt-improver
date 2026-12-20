@@ -34,6 +34,8 @@
 | **Headless generation** | Improves prompts in a separate model call — not by grinding the host agent session |
 | **Improvement-only** | Generator never implements your feature; it only rewrites the request |
 | **Execute or plan** | Run immediately, or review the XML first |
+| **Asks before guessing** | Each spec audits the request's gaps into `<assumptions>`; two or more open questions are put to you before any work starts |
+| **Target-aware** | `target:<id>` tunes the spec for the model that will carry it out (Claude, GPT or Gemini notes) |
 | **Any model override** | `model:fable`, `model:sonnet`, `model:gpt-6-sol`, … — routes to the right CLI when installed |
 | **Cross-host / cross-CLI** | Claude host + GPT generator, Grok host + Claude generator — OK if that CLI is on PATH |
 | **Portable skill** | [Agent Skills](https://agentskills.io/) format · [skills.sh](https://skills.sh) · Claude marketplace |
@@ -99,6 +101,25 @@ git clone https://github.com/owenob1/prompt-improver.git && cp -R prompt-improve
 | *(none)* | Improve headlessly, then **execute** |
 | `plan` | Improve headlessly, **show** XML, wait |
 | `model:<id>` | Override generator model for this run (any family / future ID) |
+| `target:<id>` | Model that will carry out the spec; adds that family's prompting notes |
+
+---
+
+## 🔌 Hosted MCP server
+
+For clients that can't run the skill's scripts (claude.ai, IDE chat panes, other agents), `mcp/` is a Cloudflare Worker that serves the same rules over MCP (spec 2026-07-28, with 2025-era clients served statelessly).
+
+```bash
+claude mcp add --transport http prompt-improver https://prompt-improver.oweninnes.com/mcp
+```
+
+The server does not call a model. The agent that connects to it writes the spec, and the server checks it:
+
+1. `improve_prompt`: returns the generation instructions the headless generator would get, plus a handle. If `mode` is missing, the server asks the user through elicitation, or defaults to `plan`.
+2. The agent writes the XML spec.
+3. `validate_prompt`: runs the same checks as `validate-prompt.sh`. It then tells the agent what to do next: fix and re-validate (up to three attempts), show the spec (`plan`), or carry it out (`execute`).
+
+The server also serves an info page at [prompt-improver.oweninnes.com](https://prompt-improver.oweninnes.com/) (`site/`, Astro + shadcn/ui). The page asks search engines not to index it and blocks known crawlers. It also serves an `improve` prompt and publishes the workflow as a skill at `skill://prompt-improver/SKILL.md` (MCP Skills extension). Set the `AUTH_TOKEN` secret to require `Authorization: Bearer <token>`. For deployment details, see [mcp/README.md](./mcp/README.md).
 
 ---
 

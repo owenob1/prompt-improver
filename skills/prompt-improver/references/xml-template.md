@@ -18,6 +18,13 @@ The canonical template for improved prompts. Not every section is required — u
 
 <done>{observable finish line. One sentence.}</done>
 
+<!-- Gaps in what the result must be, with provenance. Design choices go in <approach>. Omit only when the request leaves nothing open. -->
+<assumptions>
+  <assumption status="confirmed">{fact} (source: {the request / CLAUDE.md / the user})</assumption>
+  <assumption status="default" category="{ordering}">{proposed default}. Reason: {one line}</assumption>
+  <assumption status="ask" category="{atomicity}">{one short question}? Likely: {answer A} or {answer B}</assumption>
+</assumptions>
+
 <!-- Reference material using document structure -->
 <documents>
   <document index="1">
@@ -26,12 +33,14 @@ The canonical template for improved prompts. Not every section is required — u
   </document>
 </documents>
 
-<!-- Research directive -->
+<!-- Research directive: required when no project context was given or the work depends on
+     facts that change over time (versions, setup commands, API shapes, pricing, policies) -->
 <research>
-  Search before implementing:
-  - {specific docs/APIs to look up}
+  Look up before task 1, from the named source:
+  - {specific question} (source: {official docs / package registry / release notes / policy page})
   Explore the codebase:
-  - {files/patterns to read}
+  - {files/patterns to read, when there is a codebase}
+  Record the pinned versions with the date checked, and the source URLs, before task 1 starts.
 </research>
 
 <!-- Tasks with think-then-implement pattern -->
@@ -43,6 +52,12 @@ The canonical template for improved prompts. Not every section is required — u
       - {specific, testable requirement}
     </group>
   </requirements>
+
+  <!-- Behaviour a code change adds or fixes: EARS clauses, one SHALL each, with an observable oracle -->
+  <acceptance_criteria>
+    - WHEN {trigger}, the {system} SHALL {observable response: exit code, status, quoted message, value}.
+    - IF {unwanted condition}, THEN the {system} SHALL {explicit error response}.
+  </acceptance_criteria>
 
   <!-- Few-shot examples: the most effective steering tool -->
   <examples>
@@ -82,6 +97,7 @@ The canonical template for improved prompts. Not every section is required — u
   <constraints>
     - {task-specific constraint that prevents a likely failure mode}
     - {another constraint specific to this task's risks}
+    - Tests check correctness: implement the general logic, and do not delete, skip or loosen existing assertions to get a pass. {code tasks that run tests}
   </constraints>
 
   <out-of-scope>
@@ -174,6 +190,13 @@ Why it happens: {root cause}.
 Instead: {correct behaviour}.
 </known_failure_modes>
 
+<!-- Long runs: keep the objective in recent context -->
+<context_discipline>
+- Update TASKS.md at the end of each step; keep failed commands and their output in it.
+- Write large outputs to files and read back only the slice needed.
+- Use subagents only for broad discovery, each returning a short cited summary.
+</context_discipline>
+
 <!-- Forbidden phrases: exact strings to avoid -->
 <forbidden_phrases>
 Do not use these phrases in responses:
@@ -247,7 +270,7 @@ When in planning mode:
 | `<desired-behavior>` | What should happen (fix/refactor) | For fix/refactor tasks |
 | `<error>` | Verbatim error message | When error is available |
 | `<documents>` | Reference material in document structure | When referencing external content |
-| `<research>` | Online search and codebase exploration | Default for non-trivial tasks |
+| `<research>` | Questions to answer from named sources before task 1; findings pinned and recorded | Required when no project context was given or the request depends on facts that change over time; otherwise for non-trivial tasks |
 | `<task>` | Single unit of work | Yes (at least one) |
 | `<description>` | What the task accomplishes | Yes |
 | `<requirements>` | Specific, testable specs | Yes |

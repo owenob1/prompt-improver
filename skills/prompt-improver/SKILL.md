@@ -10,7 +10,7 @@ description: >
 license: MIT
 metadata:
   author: owenob1
-  version: 1.1.0
+  version: 1.2.0
   category: prompt-engineering
 ---
 
@@ -27,6 +27,7 @@ Leading tokens (like `plan`) are stripped before treating the rest as the raw re
 | *(none)* | **Execute** — headless-generate, brief plan, host executes |
 | `plan` | **Plan** — headless-generate, show XML, wait for decision |
 | `model:<id>` or `model=<id>` | Override generator model **for this run only** |
+| `target:<id>` or `target=<id>` | Model that will **carry out** the spec (adds that family's prompting notes) |
 
 Examples:
 
@@ -95,9 +96,9 @@ Write 3–5 sentences of session context (or “No prior conversation context.�
 
 ### 3. Parse flags from $ARGUMENTS
 
-1. Scan leading tokens of `$ARGUMENTS` for `plan` and `model:…` / `model=…` (case-insensitive for `plan`).
+1. Scan leading tokens of `$ARGUMENTS` for `plan`, `model:…` / `model=…` and `target:…` / `target=…` (case-insensitive for `plan`).
 2. Strip those tokens; the remainder is the raw request.
-3. Set mode and optional `MODEL_OVERRIDE` from those tokens.
+3. Set mode, optional `MODEL_OVERRIDE` and optional `TARGET_MODEL` from those tokens. Without `target:`, the `target_model` setting applies (empty means no family notes).
 
 ### 4. Headless generate
 
@@ -109,6 +110,7 @@ bash <skill-root>/scripts/generate-prompt.sh \
   --conversation-summary "<summary>" \
   --cwd "$(pwd)" \
   ${MODEL_OVERRIDE:+--model "$MODEL_OVERRIDE"} \
+  ${TARGET_MODEL:+--target-model "$TARGET_MODEL"} \
   --raw-input-file - <<'REQ'
 <user request without flags>
 REQ
@@ -151,6 +153,10 @@ printf '%s\n' "$IMPROVED" | bash <skill-root>/scripts/validate-prompt.sh
 
 ## Phase 2: Execute or Review (host agent)
 
+### Open questions come first
+
+The spec's `<assumptions>` block lists each gap the request left open as `confirmed`, `default` or `ask`. If two or more are `ask` (the validator warns "N open questions in <assumptions>"), ask the user those questions in one message before executing, fold the answers into `<assumptions>` as `confirmed`, and then continue. If the user declines, treat each as a stated `default`. Ask at most twice. In plan mode, list the questions above the spec instead.
+
 ### Execute
 
 1. Brief plan for the user (2–3 sentences). **Do not show the full XML.**
@@ -184,6 +190,7 @@ A malformed settings file is skipped with a warning.
 |---------------|---------|
 | `backend` / `PROMPT_IMPROVER_BACKEND` | Which CLI runs headless generation (`auto`, `claude`, `codex`, `copilot`, …) |
 | `model` / `PROMPT_IMPROVER_MODEL` | Force one generator model for all backends (optional) |
+| `target_model` / `PROMPT_IMPROVER_TARGET_MODEL` | Model that will carry out the spec; adds `assets/target-notes/<family>.md` to the generation prompt (empty: none) |
 | `default_models` | Per-backend generator defaults (shipped: claude `opus`, codex `gpt-6-sol`, grok `grok-4.7`, gemini `gemini-3.8-flash`; others use the CLI's own default) |
 | `generation.backend_timeout_secs` / `PROMPT_IMPROVER_BACKEND_TIMEOUT` | Per-attempt timeout for a generator CLI (default 300; grok uses `grok_timeout_secs`, default 180) |
 | `custom_command` / `PROMPT_IMPROVER_CUSTOM_COMMAND` | Any CLI: full improver prompt on **stdin**, improved text on **stdout** (bypasses built-in backends) |

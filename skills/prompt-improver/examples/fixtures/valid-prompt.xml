@@ -5,6 +5,11 @@
 
 <done>scripts/backends remain discoverable after sourcing settings, and bash scripts/smoke-test.sh exits 0.</done>
 
+<assumptions>
+  <assumption status="confirmed">settings.sh is sourced by scripts that own SCRIPT_DIR (source: CLAUDE.md)</assumption>
+  <assumption status="default" category="scope">Only scripts/lib/settings.sh and validate-prompt.sh change. Reason: both bugs live there</assumption>
+</assumptions>
+
 <stops>
   - If a step needs no input, keep going. Put status in the same message as the next action.
   - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
@@ -14,6 +19,10 @@
 <approach>
   Confirm path resolution for SCRIPT_DIR after sourcing settings, then fix backend discovery.
 </approach>
+
+<constraints>
+  - Tests check correctness: do not skip, loosen or rewrite existing smoke assertions to get a pass.
+</constraints>
 
 <escape>
   If the host environment has no coding CLI installed, fall back to manual prompt assembly and do not invent CLI flags.
