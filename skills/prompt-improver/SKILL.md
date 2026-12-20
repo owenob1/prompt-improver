@@ -10,7 +10,7 @@ description: >
 license: MIT
 metadata:
   author: owenob1
-  version: 1.2.0
+  version: 1.3.0
   category: prompt-engineering
 ---
 
@@ -200,6 +200,9 @@ Inspect or change settings with `bash scripts/config.sh`: `path`, `list`, `get <
 | `max_tokens`, `enable_research`, `enable_thinking`, `allow_web_search`, `allow_code_execution_in_generation`, `headless_only`, `skip_validate` | Generator behaviour (wired into assembler + backends) |
 | `backend_invocation` | `scripts` (default), `commands` (templates only), or `auto` (template when you override `backend_commands`) |
 | Runtime tables in `config/runtime-defaults.json` | Override: `model_aliases`, cascades, `backend_commands`, `generation` (materials + deterministic context), host detection, limit regexes |
+| `report_cost` / `PROMPT_IMPROVER_REPORT_COST` | Print an estimated USD cost per generation attempt to stderr, from `model_pricing` (default true; stdout and exit codes unchanged) |
+| `learn_playbook` / `PROMPT_IMPROVER_LEARN_PLAYBOOK` | Feed validator warnings to `scripts/playbook.sh learn`: a warning seen in two runs becomes a candidate rule (default false) |
+| `generation.include_playbook` | Add the rules in `.prompt-improver/playbook.md` (and the user playbook) to the generation prompt (default true). Manage them with `bash scripts/playbook.sh list|add|remove|promote` |
 | `generation.context_mode` | `deterministic` (default): shell `gather-context.sh` only — headless must not grep/glob/search |
 
 Per-prompt `model:…` always wins for that run (unless `custom_command` is set — then encode the model in your command).

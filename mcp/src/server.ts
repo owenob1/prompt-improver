@@ -22,7 +22,7 @@ import {
 import { openQuestions, validatePrompt, type OpenQuestion } from './validate.js';
 
 export const SERVER_NAME = 'prompt-improver';
-export const SERVER_VERSION = '2.1.0';
+export const SERVER_VERSION = '2.2.0';
 export const SKILLS_EXTENSION = 'io.modelcontextprotocol/skills';
 export const SKILL_ROOT_URI = 'skill://prompt-improver';
 export const SKILL_URI = `${SKILL_ROOT_URI}/SKILL.md`;

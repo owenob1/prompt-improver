@@ -119,7 +119,7 @@ The server does not call a model. The agent that connects to it writes the spec,
 2. The agent writes the XML spec.
 3. `validate_prompt`: runs the same checks as `validate-prompt.sh`. It then tells the agent what to do next: fix and re-validate (up to three attempts), show the spec (`plan`), or carry it out (`execute`).
 
-The server also serves an info page at [prompt-improver.oweninnes.com](https://prompt-improver.oweninnes.com/) (`site/`, Astro + shadcn/ui). The page asks search engines not to index it and blocks known crawlers. It also serves an `improve` prompt and publishes the workflow as a skill at `skill://prompt-improver/SKILL.md` (MCP Skills extension). Set the `AUTH_TOKEN` secret to require `Authorization: Bearer <token>`. For deployment details, see [mcp/README.md](./mcp/README.md).
+The server also serves an info page at [prompt-improver.oweninnes.com](https://prompt-improver.oweninnes.com/) (`site/`, Astro + shadcn/ui). The page asks search engines not to index it and blocks known crawlers. It also serves an `improve` prompt and publishes the workflow as a skill at `skill://prompt-improver/SKILL.md` (MCP Skills extension). No account is needed. To create API tokens (Context7-style `Authorization: Bearer pi_…`), save defaults, use `web_search` or sign in over OAuth, sign in with a passkey at [/account](https://prompt-improver.oweninnes.com/account). The homepage also lets you try it in the browser. For deployment and settings, see [mcp/README.md](./mcp/README.md).
 
 ---
 
@@ -194,6 +194,25 @@ Limit messages are read from stdout **and** stderr; each CLI attempt is bounded 
 ---
 
 ## 🔧 Advanced
+
+<details>
+<summary><strong>Settings, presets, playbook, cost and hooks</strong></summary>
+
+<br>
+
+```bash
+cd skills/prompt-improver
+bash scripts/config.sh list                       # every setting, its value and which layer set it
+bash scripts/config.sh preset apply --project fast  # fast | thorough | offline | ci
+bash scripts/playbook.sh add "Use pnpm, never npm" # project rule added to every generation prompt
+bash scripts/playbook.sh list                      # rules, plus candidates learned from warnings
+```
+
+- **Cost per run:** each generation attempt prints an estimated USD cost to stderr (`report_cost`), from the `model_pricing` table; `bench/report.sh` totals it per label.
+- **Hooks:** `plugins/prompt-improver/hooks/hooks.json` installs two PreToolUse hooks: one blocks edits that delete assertions or add always-pass ones, one blocks writes to the globs listed in `.prompt-improver/protected-paths`. See `skills/prompt-improver/hooks/README.md`.
+- **Prompt optimisation:** `bench/gepa/gepa.sh` evolves the generation prompt against the bench corpus (GEPA-style reflect and select). It writes candidates under `bench/results/` and never edits `skills/`.
+
+</details>
 
 <details>
 <summary><strong>Standalone CLI (no agent skill)</strong></summary>

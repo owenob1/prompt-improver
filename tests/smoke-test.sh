@@ -134,6 +134,8 @@ case "$input" in
 esac
 STUB
   chmod +x "$GEPA_TMP/bin/claude"
+  # Compare against the tree as it was before the run, so uncommitted edits elsewhere do not count.
+  GEPA_BEFORE=$(git diff -- skills/ | cksum)
   if PATH="$GEPA_TMP/bin:$PATH" GEPA_ROUNDS=1 GEPA_BATCH=2 GEPA_OUT="$GEPA_TMP/out" \
       bash bench/gepa/gepa.sh >"$GEPA_TMP/gepa.log" 2>&1; then
     ok "gepa.sh GEPA_ROUNDS=1 GEPA_BATCH=2 ran against stub claude"
@@ -144,7 +146,7 @@ STUB
   [ -s "$GEPA_TMP/out/front.jsonl" ] && ok "front.jsonl written" || bad "front.jsonl missing"
   [ -s "$GEPA_TMP/out/best.md" ] && ok "best.md written" || bad "best.md missing"
   [ -s "$GEPA_TMP/out/report.md" ] && ok "report.md written" || bad "report.md missing"
-  if git diff --quiet -- skills/; then ok "skill files unchanged by gepa"; else bad "gepa changed skills/"; fi
+  if [ "$(git diff -- skills/ | cksum)" = "$GEPA_BEFORE" ]; then ok "skill files unchanged by gepa"; else bad "gepa changed skills/"; fi
   rm -rf "$GEPA_TMP"
 else
   bad "gepa harness: bash -n or jq unavailable"

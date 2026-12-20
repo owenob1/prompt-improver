@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added (v3: skill 1.3.0, MCP server 2.2.0)
+- **Accounts with passkeys.** Sign in at `/account` with a passkey (no email or password). Create named API tokens (`pi_…`, shown once, stored as a SHA-256 hash) and send them as `Authorization: Bearer` on `/mcp`; see calls per day; save a default mode, target model and playbook that fill in `improve_prompt` when the caller leaves them out; manage passkeys, connected OAuth apps, or delete the account.
+- **OAuth for MCP clients.** `/mcp/oauth` answers 401 with protected-resource metadata, and the worker is its own authorisation server (dynamic client registration, client ID metadata documents, PKCE, a consent page behind passkey sign-in). Plain `/mcp` stays open unless `AUTH_MODE=required`.
+- **Try it in the browser.** The homepage has a try box: `/api/try` writes a spec with Workers AI from the same generation prompt, validates it, and asks for one repair when it fails. Limited to 5 tries a minute per IP and `TRY_DAILY_CAP` a day.
+- **New homepage.** A plain pitch, the try box, a before-and-after spec, what you get, then setup and reference.
+- **`web_search` MCP tool** for signed-in callers: AI Gateway Web Search, up to 10 trimmed results, `SEARCH_DAILY_CAP` searches per user per day.
+- **Rate limits** on `/mcp`: 60 a minute per IP for anonymous calls, 300 per account.
+- **`scripts/config.sh`** to list, get, set and unset settings and apply presets (`fast`, `thorough`, `offline`, `ci`).
+- **Project playbook.** `scripts/playbook.sh` keeps rules in `.prompt-improver/playbook.md` that go into every generation prompt (bash assembler and MCP `playbook` argument, byte-identical); with `learn_playbook` on, a validator warning seen in two runs becomes a candidate rule to promote.
+- **Cost per run.** Each generation attempt prints an estimated USD cost to stderr from a sourced `model_pricing` table (`report_cost`, default on); `bench/report.sh` totals cost per label.
+- **Hook pack.** Two PreToolUse hooks in the plugin: `protect-tests.sh` blocks edits that drop assertions or add always-pass ones (fixing an assertion is allowed), `protect-paths.sh` blocks writes to globs in `.prompt-improver/protected-paths`.
+- **GEPA harness.** `bench/gepa/gepa.sh` evolves the generation prompt against the bench corpus and writes candidates under `bench/results/`.
+
+### Changed
+- **The user settings file follows `XDG_CONFIG_HOME`** (`$XDG_CONFIG_HOME/prompt-improver/settings.json`; unchanged at `~/.config/…` when the variable is unset).
+- Clef and Clairic as generator tiers (#21) and storage for long runs (#23) are recorded as not planned in `docs/ROADMAP.md`, with the reasons.
+
 ### Added (v2: skill 1.2.0, MCP server 2.1.0)
 - **Design choices stay in `<approach>`.** `<assumptions>` holds what the result must be; how to build it (where the fix goes, which mechanism) is stated in `<approach>` with the rejected alternative.
 - **Ambiguity audit and clarifying questions.** Every spec now carries an `<assumptions>` block that lists each gap the request leaves open as `confirmed`, `default` or `ask`. With two or more `ask` items, the host asks the user before any work starts: the MCP server sends an elicitation form (or tells the agent to ask in chat), folds the answers back, and asks at most twice. `validate_prompt` returns them as `open_questions`.
