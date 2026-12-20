@@ -72,6 +72,27 @@ else
   echo "  SKIP npx not available"
 fi
 
+# 5. Plugin hooks.json: valid JSON, Edit|Write|MultiEdit matcher, every command script exists
+echo ""
+echo "[5] hooks.json"
+HOOKS_JSON=plugins/prompt-improver/hooks/hooks.json
+if ! command -v jq >/dev/null 2>&1; then
+  echo "  SKIP jq not available"
+elif ! jq -e . "$HOOKS_JSON" >/dev/null 2>&1; then
+  bad "hooks.json is not valid JSON"
+else
+  ok "hooks.json is valid JSON"
+  if jq -e '.hooks.PreToolUse[] | select(.matcher == "Edit|Write|MultiEdit")' "$HOOKS_JSON" >/dev/null 2>&1; then
+    ok "PreToolUse matcher is Edit|Write|MultiEdit"
+  else
+    bad "PreToolUse matcher Edit|Write|MultiEdit missing"
+  fi
+  while IFS= read -r _cmd; do
+    _path=${_cmd//\$\{CLAUDE_PLUGIN_ROOT\}/plugins/prompt-improver}
+    if [ -x "$_path" ]; then ok "hook command exists and is executable: $_path"; else bad "hook command missing or not executable: $_path"; fi
+  done < <(jq -r '.hooks | to_entries[] | .value[] | .hooks[] | .command' "$HOOKS_JSON")
+fi
+
 echo ""
 echo "=============================="
 echo "Results: $PASS passed, $FAIL failed"

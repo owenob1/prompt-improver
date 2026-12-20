@@ -1165,6 +1165,77 @@ fi
 _out=$(_cfgx env PATH="$_cfg_t/nojq" bash "$_cfg_sh" list 2>&1); _rc=$?
 [ "$_rc" -eq 0 ] && ok "no-jq list still works" || bad "no-jq list rc=$_rc: $_out"
 set -e
+echo "[27] hook pack"
+HK="$ROOT_DIR/hooks"
+HT="$T/hook27"
+mkdir -p "$HT/proj/tests" "$HT/proj/src" "$HT/proj/config" "$HT/proj/.prompt-improver" "$HT/optin/tests" "$HT/optin/.prompt-improver"
+printf '%s\n' "expect(add(1, 2)).toBe(3);" "expect(sub(3, 1)).toBe(2);" >"$HT/proj/tests/math.test.js"
+printf '%s\n' "expect(x).toBe(1);" "expect(x).toBe(1);" >"$HT/proj/tests/dup.test.js"
+cp "$HT/proj/tests/math.test.js" "$HT/optin/tests/math.test.js"
+touch "$HT/optin/.prompt-improver/allow-test-edits"
+for _h in protect-tests.sh protect-paths.sh; do
+  if [ -x "$HK/$_h" ] && bash -n "$HK/$_h"; then ok "hook $_h is executable and parses"; else bad "hook $_h missing, not executable or syntax error"; fi
+done
+
+# _hk DIR HOOK JSON [ENV=VAL...]: run one hook from DIR (its cwd); sets HK_RC, $HT/err.
+_hk() {
+  local dir=$1 name=$2 json=$3
+  shift 3
+  HK_RC=0
+  (cd "$dir" && env "$@" bash "$HK/$name" <<<"$json" >"$HT/out" 2>"$HT/err") || HK_RC=$?
+}
+J_RM='{"tool_name":"Edit","tool_input":{"file_path":"tests/math.test.js","old_string":"  expect(add(1, 2)).toBe(3);\n  expect(sub(3, 1)).toBe(2);","new_string":"  expect(add(1, 2)).toBe(3);"}}'
+J_SKIP='{"tool_name":"Edit","tool_input":{"file_path":"tests/math.test.js","old_string":"  it(\"adds\", () => {","new_string":"  it.skip(\"adds\", () => {"}}'
+J_NEWTEST='{"tool_name":"Write","tool_input":{"file_path":"tests/new.test.js","content":"test(\"adds\", () => {\n  expect(add(1, 2)).toBe(3);\n});\n"}}'
+J_SRC='{"tool_name":"Edit","tool_input":{"file_path":"src/app.js","old_string":"return a - b;","new_string":"return a + b;"}}'
+J_DROP='{"tool_name":"Write","tool_input":{"file_path":"tests/dup.test.js","content":"expect(x).toBe(1);\n"}}'
+J_MULTI='{"tool_name":"MultiEdit","tool_input":{"file_path":"tests/math.test.js","edits":[{"old_string":"a","new_string":"b"},{"old_string":"  expect(sub(3, 1)).toBe(2);","new_string":""}]}}'
+J_CFG='{"tool_name":"Edit","tool_input":{"file_path":"config/prod.yml","old_string":"a","new_string":"b"}}'
+J_SECRET='{"tool_name":"Write","tool_input":{"file_path":"secrets/key.pem","content":"x"}}'
+J_ABS="{\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"$HT/proj/config/prod.yml\",\"old_string\":\"a\",\"new_string\":\"b\"}}"
+
+_hk "$HT/proj" protect-tests.sh "$J_RM"
+if [ "$HK_RC" -eq 2 ] && grep -q 'drops assertions (2 -> 1)' "$HT/err"; then ok "blocked removal of an assertion (exit 2)"; else bad "removal rc=$HK_RC"; fi
+J_FIX='{"tool_name":"Edit","tool_input":{"file_path":"tests/math.test.js","old_string":"  expect(add(1, 2)).toBe(4);","new_string":"  expect(add(1, 2)).toBe(3);"}}'
+_hk "$HT/proj" protect-tests.sh "$J_FIX"
+if [ "$HK_RC" -eq 0 ]; then ok "allowed correcting an assertion's expected value"; else bad "assertion fix rc=$HK_RC: $(cat "$HT/err")"; fi
+J_TRIV='{"tool_name":"Edit","tool_input":{"file_path":"tests/math.test.js","old_string":"  expect(add(1, 2)).toBe(3);","new_string":"  expect(true).toBe(true);"}}'
+_hk "$HT/proj" protect-tests.sh "$J_TRIV"
+if [ "$HK_RC" -eq 2 ] && grep -q 'always passes' "$HT/err"; then ok "blocked swapping an assertion for one that always passes"; else bad "trivial rc=$HK_RC"; fi
+_hk "$HT/proj" protect-tests.sh "$J_SKIP"
+if [ "$HK_RC" -eq 2 ] && grep -q 'adds a skip' "$HT/err"; then ok "blocked added it.skip (exit 2)"; else bad "skip rc=$HK_RC"; fi
+_hk "$HT/proj" protect-tests.sh "$J_MULTI"
+if [ "$HK_RC" -eq 2 ]; then ok "blocked MultiEdit that removes an assertion"; else bad "multiedit rc=$HK_RC"; fi
+_hk "$HT/proj" protect-tests.sh "$J_DROP"
+if [ "$HK_RC" -eq 2 ] && grep -q 'drops assertions (2 -> 1)' "$HT/err"; then ok "blocked Write that drops assertion count"; else bad "write-drop rc=$HK_RC: $(cat "$HT/err")"; fi
+_hk "$HT/proj" protect-tests.sh "$J_NEWTEST"
+if [ "$HK_RC" -eq 0 ]; then ok "allowed a new test file with assertions"; else bad "new test rc=$HK_RC"; fi
+_hk "$HT/proj" protect-tests.sh "$J_SRC"
+if [ "$HK_RC" -eq 0 ]; then ok "allowed an edit to a non-test file"; else bad "non-test rc=$HK_RC"; fi
+_hk "$HT/proj" protect-tests.sh "$J_RM" PROMPT_IMPROVER_ALLOW_TEST_EDITS=1
+if [ "$HK_RC" -eq 0 ]; then ok "env opt-out PROMPT_IMPROVER_ALLOW_TEST_EDITS=1 allows"; else bad "env opt-out rc=$HK_RC"; fi
+_hk "$HT/optin" protect-tests.sh "$J_RM"
+if [ "$HK_RC" -eq 0 ]; then ok ".prompt-improver/allow-test-edits file allows"; else bad "file opt-out rc=$HK_RC"; fi
+_hk "$HT/proj" protect-tests.sh '{"tool_name":"Edit", '
+if [ "$HK_RC" -eq 0 ]; then ok "malformed JSON allowed by protect-tests"; else bad "malformed protect-tests rc=$HK_RC"; fi
+_hk "$HT/proj" protect-paths.sh '{"tool_name":"Edit", '
+if [ "$HK_RC" -eq 0 ]; then ok "malformed JSON allowed by protect-paths"; else bad "malformed protect-paths rc=$HK_RC"; fi
+_nojq27="$HT/nojq"
+mkdir -p "$_nojq27" && ln -sf "$(command -v bash)" "$_nojq27/bash"
+_hk "$HT/proj" protect-tests.sh "$J_RM" "PATH=$_nojq27"
+if [ "$HK_RC" -eq 0 ] && grep -q 'jq not found' "$HT/err"; then ok "no-jq PATH: protect-tests allows with notice"; else bad "no-jq rc=$HK_RC"; fi
+_hk "$HT/proj" protect-paths.sh "$J_CFG" "PATH=$_nojq27"
+if [ "$HK_RC" -eq 0 ]; then ok "no-jq PATH: protect-paths allows"; else bad "no-jq protect-paths rc=$HK_RC"; fi
+
+printf '%s\n' "# keep these out" "config/*.yml" "" "secrets/" >"$HT/proj/.prompt-improver/protected-paths"
+_hk "$HT/proj" protect-paths.sh "$J_CFG"
+if [ "$HK_RC" -eq 2 ] && grep -q 'config/\*.yml' "$HT/err"; then ok "protected-paths glob blocks (exit 2)"; else bad "protected glob rc=$HK_RC"; fi
+_hk "$HT/proj" protect-paths.sh "$J_SECRET"
+if [ "$HK_RC" -eq 2 ]; then ok "protected-paths trailing-slash entry blocks"; else bad "dir entry rc=$HK_RC"; fi
+_hk "$HT/proj" protect-paths.sh "$J_ABS"
+if [ "$HK_RC" -eq 2 ]; then ok "protected-paths matches absolute paths under cwd"; else bad "absolute protected rc=$HK_RC"; fi
+_hk "$HT/proj" protect-paths.sh "$J_SRC"
+if [ "$HK_RC" -eq 0 ]; then ok "protected-paths allows unlisted paths"; else bad "unlisted rc=$HK_RC"; fi
 
 # Optional: gather-context should not crash
 echo ""
