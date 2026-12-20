@@ -7,7 +7,8 @@
 #
 #   CAL_IDS="c01 c02"   run a subset
 #   CAL_OUT=<dir>       keep per-request traces (default: a temp dir)
-# Needs TYPESAFE_API_KEY or OPENROUTER_API_KEY.
+# Needs TYPESAFE_API_KEY, OPENROUTER_API_KEY, or CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID
+# (Clef: PROMPT_IMPROVER_JEV_MODEL=clef-2 | clef | clef-flash).
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../../.." && pwd)"

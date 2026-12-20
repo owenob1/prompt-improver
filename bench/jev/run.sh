@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # bench/jev/run.sh — run the corpus through generate-prompt.sh in each fast-path mode.
 #
-#   BENCH_MODES="off auto"                 modes to run (off = the 1.1.0 LLM baseline; auto | ground = v2)
+#   BENCH_MODES="off auto"                 modes to run (off = the LLM baseline; auto | ground = v2)
+#                                          mode@model pins the decision model, e.g. auto@clef-2,
+#                                          auto@clef-flash (Workers AI Clef) or auto@jev-1.13.0
 #   BENCH_CWD=<repo>                       project the requests are about (default: this repo)
 #   BENCH_IDS="r01 r05"                    run a subset
 #   BENCH_OUT=<dir>                        results directory (default: bench/jev/results)
 #   BENCH_FORCE=1                          re-run cases that already have a result
 #
-# Needs jq, a generator CLI for the LLM path, and TYPESAFE_API_KEY or
-# OPENROUTER_API_KEY for the Jev modes. Output: $BENCH_OUT/<mode>/<id>.xml|.err
+# Needs jq, a generator CLI for the LLM path, and TYPESAFE_API_KEY,
+# OPENROUTER_API_KEY or CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID (Clef) for the fast-path modes. Output: $BENCH_OUT/<mode>/<id>.xml|.err
 # plus one JSON line per case in $BENCH_OUT/runs.jsonl.
 
 set -euo pipefail
@@ -45,7 +47,10 @@ while IFS= read -r line; do
     fi
     t0=$(_now_ms)
     rc=0
-    PROMPT_IMPROVER_FAST_PATH="$mode" bash "$GEN" --mode plan --cwd "$CWD" --raw-input-file "$req" \
+    fp_mode="${mode%%@*}"
+    fp_model=""
+    case "$mode" in *@*) fp_model="${mode#*@}" ;; esac
+    PROMPT_IMPROVER_FAST_PATH="$fp_mode" PROMPT_IMPROVER_JEV_MODEL="${fp_model:-${PROMPT_IMPROVER_JEV_MODEL:-}}" bash "$GEN" --mode plan --cwd "$CWD" --raw-input-file "$req" \
       >"$xml" 2>"$err" </dev/null || rc=$?
     ms=$(( $(_now_ms) - t0 ))
 

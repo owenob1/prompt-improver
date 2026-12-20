@@ -43,7 +43,7 @@ fi
 log() { echo "fast-path: $*" >&2; }
 
 if ! pi_jev_available; then
-  log "jev unavailable (needs curl, jq and TYPESAFE_API_KEY or OPENROUTER_API_KEY)"
+  log "jev unavailable (needs curl, jq and TYPESAFE_API_KEY, OPENROUTER_API_KEY or CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID)"
   exit 2
 fi
 

@@ -1298,6 +1298,23 @@ for _m in http401 malformed timeout; do
   fi
 done
 
+# Clef (Workers AI): model-selected provider, ≤64 questions per request, answers merged.
+_fp_reset
+jq -n '{model: "x", state: "s", questions: ([range(0; 150)] | map({key: "q\(.)", value: {type: "noul", instructions: "q \(.)?"}}) | from_entries)}' >"$T/clef.req.json"
+set +e
+env -i HOME="$HOME" PATH="$STUB_PATH" STUB_LOG="$STUB_LOG" PROMPT_IMPROVER_JEV_MODEL=clef-2 \
+  CLOUDFLARE_API_TOKEN=stub-cf-token-value CLOUDFLARE_ACCOUNT_ID=acct123 \
+  bash -c 'source scripts/lib/jev.sh; pi_jev_call "$1" "$2"' _ "$T/clef.req.json" "$T/clef.out.json" 2>"$T/clef.err"; _rc=$?
+set -e
+if [ "$_rc" -eq 0 ] && [ "$(_jev_calls)" -eq 3 ] && [ "$(jq '.answers | length' "$T/clef.out.json")" -eq 150 ] \
+  && grep -q 'accounts/acct123/ai/run/@cf/cloudflare/clef-2$' "$STUB/log/curl.argv" \
+  && [ "$(jq -s 'map(.model) | unique | join(",")' -r "$STUB/log"/jev.req.*)" = "clef-2" ] \
+  && ! grep -q 'stub-cf-token-value' "$STUB/log/curl.argv"; then
+  ok "Clef provider: 150 questions → 3 requests of ≤64 to Workers AI, answers merged, token off argv"
+else
+  bad "Clef provider rc=$_rc calls=$(_jev_calls): $(head -c 200 "$T/clef.err")"
+fi
+
 # Library integrity: every cell is well-formed and every {slot} it uses resolves.
 _lib_bad=$(jq -r -n '
   ["target_path","target_name","target_stem","target_summary","tool_path","tool_name","runner","tool_summary","syntax_check","test_file","test_cmd","typecheck_cmd","lint_cmd","build_cmd","changelog","project","callers"] as $builtin
