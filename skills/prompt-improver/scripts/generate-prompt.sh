@@ -38,6 +38,8 @@ ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 source "$SCRIPT_DIR/lib/settings.sh"
 # shellcheck source=lib/backend-common.sh
 source "$SCRIPT_DIR/lib/backend-common.sh"
+# shellcheck source=lib/cost.sh
+source "$SCRIPT_DIR/lib/cost.sh"
 
 TMP_PROMPT=""
 TMP_CTX=""
@@ -357,6 +359,66 @@ reason: no supported headless generator for this host (not PATH auto-picking)"
 fi
 PRIMARY_BACKEND="$BACKEND_TO_USE"
 
+# Cost bookkeeping across attempts (stderr only; see _pi_report_attempt_cost).
+COST_ATTEMPTS=0
+COST_PRICED=0
+COST_UNPRICED=0
+COST_SUM="0"
+
+# One line per attempt on stderr (when report_cost), a JSON line to
+# PROMPT_IMPROVER_COST_LOG (when set). Input tokens come from the assembled prompt,
+# output tokens from the backend's stdout. Never writes stdout, never changes rc.
+_pi_report_attempt_cost() {
+  local backend="$1" model="$2" rc="$3"
+  local in_tok out_tok usd usd6 label ts usd_json
+  COST_ATTEMPTS=$((COST_ATTEMPTS + 1))
+  if [ "$REPORT_COST" != "true" ] && [ -z "${PROMPT_IMPROVER_COST_LOG:-}" ]; then
+    return 0
+  fi
+  in_tok=$(pi_estimate_tokens "$TMP_PROMPT")
+  out_tok=$(pi_estimate_tokens "$TMP_OUT")
+  usd=$(pi_estimate_cost "$model" "$in_tok" "$out_tok" 4 2>/dev/null || true)
+  usd6=$(pi_estimate_cost "$model" "$in_tok" "$out_tok" 6 2>/dev/null || true)
+  label="${model:-default}"
+  if [ -n "$usd6" ]; then
+    COST_PRICED=$((COST_PRICED + 1))
+    COST_SUM=$(awk -v a="$COST_SUM" -v b="$usd6" 'BEGIN { printf "%.6f\n", a + b }')
+  else
+    COST_UNPRICED=$((COST_UNPRICED + 1))
+  fi
+  if [ "$REPORT_COST" = "true" ]; then
+    if [ -n "$usd" ]; then
+      printf 'prompt-improver: cost ≈ $%s (model %s, in ~%s tok, out ~%s tok, estimate)\n' \
+        "$usd" "$label" "$in_tok" "$out_tok" >&2
+    else
+      printf 'prompt-improver: cost unknown (no price for %s)\n' "$label" >&2
+    fi
+  fi
+  if [ -n "${PROMPT_IMPROVER_COST_LOG:-}" ]; then
+    ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    usd_json="null"
+    [ -n "$usd6" ] && usd_json="$usd6"
+    printf '{"ts":"%s","backend":"%s","model":"%s","in_tokens":%s,"out_tokens":%s,"usd":%s,"rc":%s}\n' \
+      "$ts" "$backend" "$model" "$in_tok" "$out_tok" "$usd_json" "$rc" \
+      >>"$PROMPT_IMPROVER_COST_LOG" 2>/dev/null || true
+  fi
+  return 0
+}
+
+# Total line across attempts, printed once generation is over (several attempts only).
+_pi_report_cost_total() {
+  [ "$REPORT_COST" = "true" ] || return 0
+  [ "$COST_ATTEMPTS" -gt 1 ] || return 0
+  if [ "$COST_PRICED" -eq 0 ]; then
+    printf 'prompt-improver: cost unknown (no price for any of %s attempts)\n' "$COST_ATTEMPTS" >&2
+  else
+    printf 'prompt-improver: cost total ≈ $%s over %s attempts (estimate%s)\n' \
+      "$(awk -v a="$COST_SUM" 'BEGIN { printf "%.4f\n", a }')" "$COST_ATTEMPTS" \
+      "$([ "$COST_UNPRICED" -gt 0 ] && printf ', %s unpriced' "$COST_UNPRICED")" >&2
+  fi
+  return 0
+}
+
 # Vendor CLIs whose model ids follow the family tables (aliases + fallback chains).
 _is_family_backend() {
   case "$1" in
@@ -422,6 +484,7 @@ run_headless_once() {
   fi
   LAST_OUTPUT=$(cat "$TMP_OUT")
   LAST_DIAG="$LAST_OUTPUT"$'\n'"$(cat "$TMP_ERR")"
+  _pi_report_attempt_cost "$backend_try" "$model_try" "$code" || true
 
   # Limit messages sometimes arrive with exit 0
   if [ "$code" -eq 0 ] && is_rate_limit_message_only "$LAST_OUTPUT"; then
@@ -515,6 +578,8 @@ for BACKEND_TRY in "${_backend_try_list[@]}"; do
 done
 
 fi  # end built-in backends
+
+_pi_report_cost_total || true
 
 if [ "$_generation_ok" != true ]; then
   echo "Headless generation failed after trying: $TRIED_ATTEMPTS" >&2

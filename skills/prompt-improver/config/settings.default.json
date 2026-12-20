@@ -39,6 +39,8 @@
   "//learn_playbook": "When true, a validated run's WARN lines feed scripts/playbook.sh learn: a warning seen in two runs becomes a candidate rule in .prompt-improver/playbook.md (candidates reach generation only once promoted). Off by default. Env: PROMPT_IMPROVER_LEARN_PLAYBOOK",
   "learn_playbook": false,
   "//target_model": "Model that will run the improved spec (e.g. opus, gpt-6-sol, gemini-3-pro). Adds that family's notes (claude, gpt, gemini) to the generation prompt. Empty = no notes. Env: PROMPT_IMPROVER_TARGET_MODEL",
+  "//report_cost": "true: print an estimated USD cost line per generation attempt to stderr, plus a total when there were several (estimate from prompt and output size; never changes stdout or the exit code). Env: PROMPT_IMPROVER_REPORT_COST",
+  "report_cost": true,
   "target_model": "",
   "//backend_invocation": "scripts = use scripts/backends/*.sh; commands = use backend_commands templates; auto = templates when you override backend_commands. Env: PROMPT_IMPROVER_BACKEND_INVOCATION",
   "backend_invocation": "scripts",
