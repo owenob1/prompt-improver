@@ -68,4 +68,5 @@ export -f run_one
 export OUT SKILL CWD LABEL REPO BENCH_IDS="${BENCH_IDS:-}" BENCH_FORCE="${BENCH_FORCE:-}"
 
 # One request per line, NUL-separated so multi-line requests survive xargs.
-jq -c . "$HERE/corpus.jsonl" | tr '\n' '\0' | xargs -0 -P "$JOBS" -I{} bash -c 'run_one "$1"' _ {}
+# No -I: BSD xargs caps a -I replacement at 255 bytes ("cannot be assembled").
+jq -c . "$HERE/corpus.jsonl" | tr '\n' '\0' | xargs -0 -n 1 -P "$JOBS" bash -c 'run_one "$1"' _
