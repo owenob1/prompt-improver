@@ -1056,6 +1056,137 @@ _out=$(PROMPT_IMPROVER_TARGET_MODEL='opus;rm' bash scripts/assemble-generation-p
 bash scripts/gather-context.sh . >"$T/ctx25.out" 2>&1 || true
 grep -q '^--- TOOLS ON PATH ---' "$T/ctx25.out" && ok "gather-context lists tools on PATH" || bad "tools probe missing"
 
+echo ""
+echo "[28] cost model"
+# Token estimate is ceil(bytes/4); cost helper prints USD with 4 decimals, nothing when unpriced.
+printf '%s' 'abcdefghij' >"$T/ten.txt"
+_tok=$(bash -c 'source scripts/lib/cost.sh; pi_estimate_tokens "$1"' _ "$T/ten.txt")
+[ "$_tok" = "3" ] && ok "pi_estimate_tokens ceil(10 bytes / 4) = 3" || bad "pi_estimate_tokens got '$_tok'"
+_usd=$(bash -c 'source scripts/lib/cost.sh; pi_estimate_cost opus 1000000 1000000' 2>/dev/null)
+[ "$_usd" = "24.0000" ] && ok "pi_estimate_cost opus 1M in + 1M out = 24.0000" || bad "pi_estimate_cost opus got '$_usd'"
+_usd=$(bash -c 'source scripts/lib/cost.sh; if pi_estimate_cost no-such-model 1 1; then echo priced; else echo "rc=$?"; fi' 2>/dev/null)
+[ "$_usd" = "rc=1" ] && ok "pi_estimate_cost unknown model prints nothing, rc 1" || bad "unknown model printed '$_usd'"
+
+# jq table and bash fallback must agree (numerically) for every priced model.
+_agree=$(bash -c '
+  source scripts/lib/settings.sh
+  n=0; bad=0
+  for m in $(jq -r ".model_pricing | keys[] | select(startswith(\"//\") | not)" config/runtime-defaults.json); do
+    n=$((n + 1))
+    j=$(jq -r --arg m "$m" ".model_pricing[\$m] | \"\(.input) \(.output)\"" config/runtime-defaults.json)
+    b=$(_builtin_model_price "$m")
+    p=$(pi_model_price "$m")
+    [ "$p" = "$j" ] || { echo "pi_model_price $m: $p != $j"; bad=$((bad + 1)); continue; }
+    if [ -z "$b" ] || [ "$(awk -v x="$j" -v y="$b" "BEGIN { split(x, a, \" \"); split(y, c, \" \"); print (a[1] == c[1] && a[2] == c[2]) ? \"eq\" : \"ne\" }")" != eq ]; then
+      echo "fallback $m: [$b] != [$j]"; bad=$((bad + 1))
+    fi
+  done
+  echo "$n $bad"
+' 2>&1)
+_agree_last=$(printf '%s\n' "$_agree" | tail -n 1)
+read -r _n_priced _n_bad <<<"$_agree_last"
+if [ "$_n_bad" = "0" ] && [ "${_n_priced:-0}" -ge 30 ]; then
+  ok "jq model_pricing and bash fallback agree for all $_n_priced priced models"
+else
+  bad "price tables disagree: $_agree"
+fi
+_nop=$(bash -c 'source scripts/lib/settings.sh; _builtin_model_price claude-mythos-preview; echo "[$(pi_model_price claude-mythos-preview)]"' 2>/dev/null)
+[ "$_nop" = "[]" ] && ok "unpriced model (claude-mythos-preview) is left out of the tables" || bad "unpriced model got '$_nop'"
+
+# Generator runs against the stub CLIs. run28 keeps settings isolated per call.
+_iso28=$(mktemp -d)
+mkdir -p "$_iso28/u" "$_iso28/p"
+run28() {
+  env -i HOME="$HOME" PATH="$STUB_PATH" STUB_LOG="$STUB_LOG" STUB_FIXTURE="$STUB_FIXTURE" \
+    PROMPT_IMPROVER_CONFIG_DIR="$_iso28/u" PROMPT_IMPROVER_PROJECT_CONFIG_DIR="$_iso28/p" \
+    PROMPT_IMPROVER_HOST=claude "$@"
+}
+
+_reset_stub
+set +e
+run28 bash scripts/generate-prompt.sh --raw-input "x" >"$T/c1.out" 2>"$T/c1.err"; _rc1=$?
+set -e
+if [ "$_rc1" -eq 0 ] && grep -qF 'prompt-improver: cost ≈ $' "$T/c1.err" && grep -qF '(model opus, in ~' "$T/c1.err"; then
+  ok "cost line goes to stderr (model opus, estimate)"
+else
+  bad "cost line on stderr rc=$_rc1: $(grep -F 'cost' "$T/c1.err" | head -2)"
+fi
+if ! grep -qF 'cost' "$T/c1.out" && grep -q '<task' "$T/c1.out"; then
+  ok "cost line is not on stdout"
+else
+  bad "cost text leaked into stdout"
+fi
+
+set +e
+run28 PROMPT_IMPROVER_REPORT_COST=false bash scripts/generate-prompt.sh --raw-input "x" >"$T/c2.out" 2>"$T/c2.err"; _rc2=$?
+set -e
+if [ "$_rc2" -eq 0 ] && cmp -s "$T/c1.out" "$T/c2.out" && ! grep -qF 'prompt-improver: cost' "$T/c2.err"; then
+  ok "report_cost=false: stdout identical, no cost line"
+else
+  bad "report_cost=false rc=$_rc2 stdout-diff or cost line present"
+fi
+
+_reset_stub
+set +e
+run28 bash scripts/generate-prompt.sh --model gemini-2.5-pro --raw-input "x" >"$T/c3.out" 2>"$T/c3.err"; _rc3=$?
+set -e
+if [ "$_rc3" -eq 0 ] && grep -qF 'prompt-improver: cost unknown (no price for gemini-2.5-pro)' "$T/c3.err"; then
+  ok "unpriced model reports 'cost unknown (no price for <model>)'"
+else
+  bad "unknown-model rc=$_rc3: $(grep -F 'cost' "$T/c3.err" | head -2)"
+fi
+
+rm -f "$_iso28/cost.jsonl"
+set +e
+run28 PROMPT_IMPROVER_COST_LOG="$_iso28/cost.jsonl" bash scripts/generate-prompt.sh --raw-input "x" >/dev/null 2>&1; _rc4=$?
+set -e
+if [ "$_rc4" -eq 0 ] && [ "$(wc -l <"$_iso28/cost.jsonl" | tr -d ' ')" = "1" ] \
+  && jq -e '.backend == "claude" and .model == "opus" and .rc == 0 and .in_tokens > 0 and (.usd | type == "number")' "$_iso28/cost.jsonl" >/dev/null; then
+  ok "cost log: one JSON line with backend, model, tokens, usd, rc"
+else
+  bad "cost log rc=$_rc4: $(cat "$_iso28/cost.jsonl" 2>/dev/null)"
+fi
+
+rm -f "$_iso28/cost-unk.jsonl"
+set +e
+run28 PROMPT_IMPROVER_COST_LOG="$_iso28/cost-unk.jsonl" bash scripts/generate-prompt.sh --model gemini-2.5-pro --raw-input "x" >/dev/null 2>&1
+set -e
+if jq -e '.model == "gemini-2.5-pro" and .usd == null' "$_iso28/cost-unk.jsonl" >/dev/null 2>&1; then
+  ok "cost log: unpriced model has usd null"
+else
+  bad "cost log unpriced: $(cat "$_iso28/cost-unk.jsonl" 2>/dev/null)"
+fi
+
+_reset_stub
+set +e
+run28 STUB_LIMIT_MODELS="opus" bash scripts/generate-prompt.sh --raw-input "x" >"$T/c5.out" 2>"$T/c5.err"; _rc5=$?
+set -e
+if [ "$_rc5" -eq 0 ] && [ "$(grep -cF 'prompt-improver: cost ≈ $' "$T/c5.err")" = "2" ] && grep -qF 'prompt-improver: cost total ≈ $' "$T/c5.err"; then
+  ok "two attempts (opus limited, sonnet ok) → two cost lines + total"
+else
+  bad "multi-attempt rc=$_rc5: $(grep -F 'cost' "$T/c5.err" | head -4)"
+fi
+
+# No jq on PATH: the bash price table must still price the attempt, with the same number.
+_reset_stub
+set +e
+env -i HOME="$HOME" PATH="$STUB/bin:$T/nojq" STUB_LOG="$STUB_LOG" STUB_FIXTURE="$STUB_FIXTURE" \
+  PROMPT_IMPROVER_CONFIG_DIR="$_iso28/u" PROMPT_IMPROVER_PROJECT_CONFIG_DIR="$_iso28/p" \
+  PROMPT_IMPROVER_HOST=claude bash scripts/generate-prompt.sh --model fable --raw-input "x" >"$T/c6.out" 2>"$T/c6.err"; _rc6=$?
+set -e
+_nojq_line=$(grep -F 'prompt-improver: cost ≈ $' "$T/c6.err" | head -n 1 || true)
+_nojq_usd=$(sed -n 's/.*cost ≈ \$\([0-9.]*\).*/\1/p' <<<"$_nojq_line")
+_nojq_in=$(sed -n 's/.*in ~\([0-9]*\) tok.*/\1/p' <<<"$_nojq_line")
+_nojq_out=$(sed -n 's/.*out ~\([0-9]*\) tok.*/\1/p' <<<"$_nojq_line")
+# fable is 8 in / 40 out per 1M tokens; the token counts come from the same line.
+_want=$(awk -v i="$_nojq_in" -v o="$_nojq_out" 'BEGIN { printf "%.4f\n", (i * 8 + o * 40) / 1000000 }')
+if [ "$_rc6" -eq 0 ] && [ -n "$_nojq_usd" ] && [ "$_nojq_usd" = "$_want" ]; then
+  ok "no-jq run prices fable from the bash table ($_nojq_usd = 8/40 per 1M on in ~$_nojq_in, out ~$_nojq_out)"
+else
+  bad "no-jq cost rc=$_rc6 usd='$_nojq_usd' want='$_want': $(grep -F 'cost' "$T/c6.err" | head -2)"
+fi
+rm -rf "$_iso28"
+
 # Optional: gather-context should not crash
 echo ""
 echo "[extra] gather-context.sh"

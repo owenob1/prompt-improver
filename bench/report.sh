@@ -19,6 +19,26 @@ for label in "$BASE" "$CAND"; do
   ' "$runs"
 done
 
+# Cost table: only labels whose runs carry a usd figure (see run.sh).
+cost_rows=""
+for label in "$BASE" "$CAND"; do
+  runs="$ROOT/$label/runs.jsonl"
+  [ -s "$runs" ] || continue
+  row=$(jq -rs --arg l "$label" '
+    map(.usd | select(type == "number")) as $u
+    | if ($u | length) == 0 then empty else
+      "| \($l) | \($u | length)/\(length) | $\(($u | add) * 10000 | round / 10000) | $\((($u | add) / ($u | length)) * 10000 | round / 10000) |"
+    end
+  ' "$runs")
+  [ -n "$row" ] && cost_rows="$cost_rows$row"$'\n'
+done
+if [ -n "$cost_rows" ]; then
+  echo
+  echo "| label | priced runs | total cost (estimate) | mean cost per run |"
+  echo "|---|---|---|---|"
+  printf '%s' "$cost_rows"
+fi
+
 jud="$ROOT/$CAND/judgements-vs-$BASE.jsonl"
 if [ -s "$jud" ]; then
   echo

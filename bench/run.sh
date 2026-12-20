@@ -25,7 +25,7 @@ JOBS="${BENCH_JOBS:-4}"
 mkdir -p "$OUT"
 
 run_one() {
-  local line="$1" id kind req xml err rc t0 ms valid warnings vout
+  local line="$1" id kind req xml err cost rc t0 ms usd valid warnings vout
   id=$(jq -r .id <<<"$line")
   kind=$(jq -r .kind <<<"$line")
   if [ -n "${BENCH_IDS:-}" ]; then
@@ -38,12 +38,19 @@ run_one() {
   fi
   req=$(mktemp)
   jq -r .request <<<"$line" >"$req"
+  cost="$OUT/$id.cost.jsonl"
+  rm -f "$cost"
   t0=$(date +%s)
   rc=0
-  bash "$SKILL/scripts/generate-prompt.sh" --mode plan --cwd "$CWD" --raw-input-file "$req" \
+  PROMPT_IMPROVER_COST_LOG="$cost" bash "$SKILL/scripts/generate-prompt.sh" --mode plan --cwd "$CWD" --raw-input-file "$req" \
     >"$xml" 2>"$err" </dev/null || rc=$?
   ms=$(( ($(date +%s) - t0) * 1000 ))
   rm -f "$req"
+  # Cost of this case: sum of priced attempts from the cost log (null when none priced).
+  usd=null
+  if [ -f "$cost" ]; then
+    usd=$(jq -s '[.[].usd | numbers] | if length == 0 then null else (add * 1000000 | round) / 1000000 end' "$cost" 2>/dev/null || echo null)
+  fi
   valid=false
   warnings=0
   if [ "$rc" -eq 0 ] || [ "$rc" -eq 4 ]; then
@@ -53,8 +60,8 @@ run_one() {
     warnings=$(grep -c '^WARN' <<<"$vout" || true)
   fi
   jq -cn --arg id "$id" --arg kind "$kind" --argjson rc "$rc" --argjson ms "$ms" \
-    --argjson valid "$valid" --argjson warnings "${warnings:-0}" \
-    '{id:$id, kind:$kind, rc:$rc, ms:$ms, valid:$valid, warnings:$warnings}' >>"$OUT/runs.jsonl"
+    --argjson valid "$valid" --argjson warnings "${warnings:-0}" --argjson usd "$usd" \
+    '{id:$id, kind:$kind, rc:$rc, ms:$ms, valid:$valid, warnings:$warnings, usd:$usd}' >>"$OUT/runs.jsonl"
   echo "$LABEL $id rc=$rc ${ms}ms valid=$valid" >&2
 }
 export -f run_one
