@@ -81,6 +81,8 @@ export function Account() {
       setView({ kind: 'signed-out' });
       return;
     }
+    // Already signed in and sent here by the OAuth consent screen: go straight back.
+    if (continueAfterSignIn()) return;
     const { connections } = await api<{ connections: Connection[] }>('GET', '/auth/connections');
     setView({ kind: 'signed-in', me, connections });
   }
