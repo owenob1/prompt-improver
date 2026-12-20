@@ -141,6 +141,9 @@ STUB
     ok "gepa.sh GEPA_ROUNDS=1 GEPA_BATCH=2 ran against stub claude"
   else
     tail -20 "$GEPA_TMP/gepa.log"
+    for f in "$GEPA_TMP"/out/logs/*.log; do
+      [ -s "$f" ] && { printf '  --- %s\n' "${f##*/}"; tail -15 "$f"; }
+    done
     bad "gepa.sh failed"
   fi
   [ -s "$GEPA_TMP/out/front.jsonl" ] && ok "front.jsonl written" || bad "front.jsonl missing"
