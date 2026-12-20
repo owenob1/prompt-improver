@@ -33,7 +33,7 @@ GEPA_DRY_RUN=1 bash bench/gepa/gepa.sh      # no model calls
 ```
 
 Options: `GEPA_TARGET`, `GEPA_ROUNDS` (4), `GEPA_BATCH` (6), `GEPA_SEED` (1),
-`GEPA_REFLECT_CMD` (`claude -p --model opus`; reads the prompt on stdin, prints the new
+`GEPA_REFLECT_CMD` (`claude -p --tools "" --model opus` (no tools, like the judge); reads the prompt on stdin, prints the new
 component), `GEPA_OUT` (`bench/results/gepa-<timestamp>`), `GEPA_JOBS` (4), and
 `BENCH_JUDGE_MODEL` (judge model, default `opus`).
 

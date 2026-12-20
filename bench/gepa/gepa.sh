@@ -5,7 +5,7 @@
 #   GEPA_ROUNDS=4            reflection rounds
 #   GEPA_BATCH=6             corpus cases per minibatch (sampled deterministically)
 #   GEPA_SEED=1              seed for the minibatch and parent choice
-#   GEPA_REFLECT_CMD="claude -p --model opus"   reads the reflection prompt on stdin, prints the new component
+#   GEPA_REFLECT_CMD="claude -p --tools \"\" --output-format text --no-session-persistence --permission-mode dontAsk --model opus"   reads the reflection prompt on stdin, prints the new component
 #   GEPA_OUT=bench/results/gepa-<timestamp>      output root (must not be inside the skill)
 #   GEPA_JOBS=4              parallel generations and judgements (passed to bench/run.sh and bench/judge.sh)
 #   GEPA_DRY_RUN=1           print the plan and the first reflection prompt, call no model
@@ -32,7 +32,7 @@ TARGET="${GEPA_TARGET:-assets/generation-agent-prompt.md}"
 ROUNDS="${GEPA_ROUNDS:-4}"
 BATCH="${GEPA_BATCH:-6}"
 SEED="${GEPA_SEED:-1}"
-REFLECT="${GEPA_REFLECT_CMD:-claude -p --model opus}"
+REFLECT="${GEPA_REFLECT_CMD:-claude -p --tools \"\" --output-format text --no-session-persistence --permission-mode dontAsk --model opus}"
 OUT="${GEPA_OUT:-$BENCH/results/gepa-$(date +%Y%m%d-%H%M%S)}"
 JOBS="${GEPA_JOBS:-4}"
 DRY="${GEPA_DRY_RUN:-}"
