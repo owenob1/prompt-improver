@@ -180,11 +180,13 @@ Layers (env wins):
 
 1. `PROMPT_IMPROVER_*` env vars
 2. `<--cwd>/.prompt-improver/settings.json` (project)
-3. `~/.config/prompt-improver/settings.json` (user)
+3. `$XDG_CONFIG_HOME/prompt-improver/settings.json` (user; default `~/.config/prompt-improver/settings.json`)
 4. `config/settings.default.json` (shipped)
 5. `config/runtime-defaults.json` (shipped tables)
 
 A malformed settings file is skipped with a warning.
+
+Inspect or change settings with `bash scripts/config.sh`: `path`, `list`, `get <key>`, `set [--user|--project] <key> <value>`, `unset`, `preset list`, `preset apply [--user|--project] fast|thorough|offline|ci`. `set`, `unset` and `preset apply` need jq.
 
 | Setting / env | Purpose |
 |---------------|---------|

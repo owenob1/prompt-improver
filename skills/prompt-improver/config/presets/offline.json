@@ -1,0 +1,5 @@
+{
+  "//": "No web search and no research blocks in generated prompts.",
+  "allow_web_search": false,
+  "enable_research": false
+}

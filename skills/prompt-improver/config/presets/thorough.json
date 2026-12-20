@@ -1,0 +1,6 @@
+{
+  "//": "Full generation: research and thinking on, larger output cap.",
+  "enable_research": true,
+  "enable_thinking": true,
+  "max_tokens": 16000
+}
