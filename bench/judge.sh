@@ -7,6 +7,7 @@
 #   BENCH_OUT=<dir>          results root (default: bench/results)
 #   BENCH_IDS="r01 r05"      judge a subset
 #   BENCH_JOBS=4             judgements run in parallel
+#   BENCH_JUDGE_REASON=1     also ask for a one-sentence REASON, stored as "reason" (used by bench/gepa)
 #
 # The judge has a position bias, so every pair is judged candidate-first and base-first.
 # Appends {id, order, result: win|tie|loss|error} (candidate's view) to
@@ -24,7 +25,7 @@ JUD="$ROOT/$CAND/judgements-vs-$BASE.jsonl"
 touch "$JUD"
 
 judge_one() {
-  local line="$1" order="$2" id request base cand a b cand_is prompt verdict result
+  local line="$1" order="$2" id request base cand a b cand_is prompt verdict result reason="" verdict_out
   id=$(jq -r .id <<<"$line")
   if [ -n "${BENCH_IDS:-}" ]; then
     case " $BENCH_IDS " in *" $id "*) ;; *) return 0 ;; esac
@@ -60,14 +61,24 @@ Criteria, in order of weight:
 Length is not a virtue. If both are equally good, answer TIE.
 Reply with exactly one line: WINNER: A, WINNER: B, or WINNER: TIE.
 P
+    if [ -n "${BENCH_JUDGE_REASON:-}" ]; then
+      cat <<'P'
+After that line, add one line starting with "REASON:" that names the single most decisive difference
+between the two specs (at most 30 words).
+P
+    fi
     printf '\n<request>\n%s\n</request>\n\n<spec-A>\n' "$request"
     cat "$a"
     printf '</spec-A>\n\n<spec-B>\n'
     cat "$b"
     printf '</spec-B>\n'
   } >"$prompt"
-  verdict=$(claude -p --tools "" --output-format text --no-session-persistence --permission-mode dontAsk \
-    --model "$JUDGE_MODEL" <"$prompt" 2>/dev/null | grep -oE 'WINNER: (A|B|TIE)' | tail -n 1 || true)
+  verdict_out=$(claude -p --tools "" --output-format text --no-session-persistence --permission-mode dontAsk \
+    --model "$JUDGE_MODEL" <"$prompt" 2>/dev/null || true)
+  verdict=$(grep -oE 'WINNER: (A|B|TIE)' <<<"$verdict_out" | tail -n 1 || true)
+  if [ -n "${BENCH_JUDGE_REASON:-}" ]; then
+    reason=$(grep -E '^REASON:' <<<"$verdict_out" | tail -n 1 | sed 's/^REASON: *//' || true)
+  fi
   rm -f "$prompt"
   case "$verdict" in
     "WINNER: TIE") result=tie ;;
@@ -75,11 +86,12 @@ P
     "WINNER: A"|"WINNER: B") result=loss ;;
     *) result=error ;;
   esac
-  jq -cn --arg id "$id" --arg o "$order" --arg r "$result" '{id:$id, order:$o, result:$r}' >>"$JUD"
+  jq -cn --arg id "$id" --arg o "$order" --arg r "$result" --arg why "$reason" \
+    '{id:$id, order:$o, result:$r} + (if $why == "" then {} else {reason:$why} end)' >>"$JUD"
   echo "$id $order $result" >&2
 }
 export -f judge_one
-export ROOT BASE CAND JUDGE_MODEL JUD BENCH_IDS="${BENCH_IDS:-}"
+export ROOT BASE CAND JUDGE_MODEL JUD BENCH_IDS="${BENCH_IDS:-}" BENCH_JUDGE_REASON="${BENCH_JUDGE_REASON:-}"
 
 jq -c . "$HERE/corpus.jsonl" | while IFS= read -r line; do
   printf '%s\0cand-first\0' "$line"

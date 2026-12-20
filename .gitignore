@@ -17,3 +17,5 @@ Thumbs.db
 
 # Keep the skill files clean for distribution
 # (nothing else to ignore for this repo)
+# Benchmark and GEPA run output (bench/run.sh, bench/gepa/gepa.sh)
+bench/results/
