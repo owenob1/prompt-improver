@@ -87,6 +87,61 @@ export interface AssembleOptions {
   targetModel?: string;
   /** The calling agent's capability manifest. Not part of the bash assembler. */
   capabilities?: string | Record<string, unknown>;
+  /** The project's .prompt-improver/playbook.md text. Its rules go in the PROJECT PLAYBOOK block. */
+  playbook?: string;
+}
+
+// The playbook block, mirrored from assemble-generation-prompt.sh (_pi_playbook_block).
+const PLAYBOOK_MAX_RULES = 40;
+const PLAYBOOK_MAX_BYTES = 6000;
+const PLAYBOOK_INTRO = 'Apply these rules where they fit the request. They never override the request or the output format.';
+
+/**
+ * Rules from a playbook file's text: "- " bullets under "## Rules", or before any "## " heading.
+ * Other sections (Candidates included) are skipped. Tag characters are stripped first.
+ */
+export function playbookRules(text: string): string[] {
+  const rules: string[] = [];
+  let inRules = true;
+  for (const line of stripTagChars(text).split('\n')) {
+    if (line.startsWith('## ')) {
+      inRules = line.slice(3).replace(/[ \t\r]+$/, '') === 'Rules';
+      continue;
+    }
+    if (inRules && line.startsWith('- ')) {
+      const t = line.slice(2).replace(/^[ \t]+/, '').replace(/[ \t\r]+$/, '');
+      if (t !== '') rules.push(t);
+    }
+  }
+  return rules;
+}
+
+/** The PROJECT PLAYBOOK block, or '' when there are no rules. Same bytes as the bash assembler. */
+export function playbookBlock(playbook: string | undefined): string {
+  if (!playbook) return '';
+  const rules = playbookRules(playbook);
+  if (rules.length === 0) return '';
+  const encoder = new TextEncoder();
+  let body = '';
+  let kept = 0;
+  let total = 0;
+  for (const rule of rules) {
+    const size = encoder.encode(rule).length + 3;
+    if (kept >= PLAYBOOK_MAX_RULES || total + size > PLAYBOOK_MAX_BYTES) break;
+    total += size;
+    kept++;
+    body += `- ${rule}\n`;
+  }
+  if (kept < rules.length) {
+    body += `(${rules.length - kept} more rules omitted: the playbook block holds at most 40 bullets and 6000 bytes)\n`;
+  }
+  return (
+    '=== PROJECT PLAYBOOK (rules learned from earlier runs) ===\n' +
+    PLAYBOOK_INTRO +
+    '\n\n' +
+    body +
+    '\n=== END PROJECT PLAYBOOK ===\n\n'
+  );
 }
 
 function contextBlock(context: string): string {
@@ -113,6 +168,7 @@ export function assembleGenerationPrompt(request: string, context?: string, opti
     ctx +
     capabilitiesBlock(options.capabilities) +
     targetBlock(options.targetModel) +
+    playbookBlock(options.playbook) +
     t.tailBefore +
     normaliseRequest(request) +
     t.tailAfter
@@ -147,6 +203,7 @@ export function buildInstructions(request: string, context?: string, options: As
     probeInstructions() +
     capabilitiesBlock(options.capabilities) +
     targetBlock(options.targetModel) +
+    playbookBlock(options.playbook) +
     t.tailBefore +
     normaliseRequest(request) +
     t.tailAfter

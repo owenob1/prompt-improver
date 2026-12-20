@@ -286,6 +286,8 @@ load_settings() {
   SKIP_VALIDATE=$(get_setting "skip_validate" "false")
   BACKEND_INVOCATION=$(get_setting "backend_invocation" "scripts")
   TARGET_MODEL=$(get_setting "target_model" "")
+  # Off by default. "false" is a real value here (get_setting does not use jq's // operator).
+  LEARN_PLAYBOOK=$(get_setting "learn_playbook" "false")
 
   local _backend_timeout="" _grok_timeout="" _grok_turns=""
 
@@ -300,6 +302,7 @@ load_settings() {
     GEN_INCLUDE_CHAINING=$(jq -r 'if .include_chaining == null then true else .include_chaining end' <<<"$_gen")
     GEN_INCLUDE_EXAMPLES=$(jq -r 'if .include_examples == null then true else .include_examples end' <<<"$_gen")
     GEN_INCLUDE_SYSTEM=$(jq -r 'if .include_system_prompt == null then true else .include_system_prompt end' <<<"$_gen")
+    GEN_INCLUDE_PLAYBOOK=$(jq -r 'if .include_playbook == null then true else .include_playbook end' <<<"$_gen")
     GEN_SYSTEM_PATH=$(jq -r 'if .system_prompt_path == null then "assets/generation-agent-prompt.md" else .system_prompt_path end' <<<"$_gen")
     GEN_XML_PATH=$(jq -r 'if .xml_template_path == null then "references/xml-template.md" else .xml_template_path end' <<<"$_gen")
     GEN_PRINCIPLES_PATH=$(jq -r 'if .principles_path == null then "references/prompting-principles.md" else .principles_path end' <<<"$_gen")
@@ -319,6 +322,7 @@ load_settings() {
     GEN_INCLUDE_CHAINING="true"
     GEN_INCLUDE_EXAMPLES="true"
     GEN_INCLUDE_SYSTEM="true"
+    GEN_INCLUDE_PLAYBOOK="true"
     GEN_SYSTEM_PATH="assets/generation-agent-prompt.md"
     GEN_XML_PATH="references/xml-template.md"
     GEN_PRINCIPLES_PATH="references/prompting-principles.md"
@@ -347,6 +351,7 @@ load_settings() {
   BACKEND_INVOCATION="${PROMPT_IMPROVER_BACKEND_INVOCATION:-$BACKEND_INVOCATION}"
   CONTEXT_MODE="${PROMPT_IMPROVER_CONTEXT_MODE:-$CONTEXT_MODE}"
   TARGET_MODEL="${PROMPT_IMPROVER_TARGET_MODEL:-$TARGET_MODEL}"
+  LEARN_PLAYBOOK="${PROMPT_IMPROVER_LEARN_PLAYBOOK:-$LEARN_PLAYBOOK}"
 
   if [ "$MODEL" = "null" ]; then MODEL=""; fi
   if [ "$TARGET_MODEL" = "null" ]; then TARGET_MODEL=""; fi
@@ -356,7 +361,7 @@ load_settings() {
 
   export PROMPT_IMPROVER_MAX_TOKENS="$MAX_TOKENS"
   export CONTEXT_MODE GEN_INCLUDE_XML GEN_INCLUDE_PRINCIPLES GEN_INCLUDE_CHAINING \
-    GEN_INCLUDE_EXAMPLES GEN_INCLUDE_SYSTEM GEN_SYSTEM_PATH GEN_XML_PATH \
+    GEN_INCLUDE_EXAMPLES GEN_INCLUDE_SYSTEM GEN_INCLUDE_PLAYBOOK GEN_SYSTEM_PATH GEN_XML_PATH \
     GEN_PRINCIPLES_PATH GEN_CHAINING_PATH GEN_EXAMPLES_PATH GEN_OUTPUT_INSTRUCTIONS \
     GEN_REQUIRE_XML GEN_FORBID_AGENT_SEARCH GEN_EXTRA_REFS
 
