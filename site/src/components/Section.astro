@@ -2,11 +2,12 @@
 // A titled block of the page: one heading style and one heading-to-content gap for every section.
 interface Props {
   title: string;
+  id?: string;
 }
-const { title } = Astro.props;
+const { title, id } = Astro.props;
 ---
 
-<section class="flex flex-col gap-stack">
+<section id={id} class="flex scroll-mt-page flex-col gap-stack">
   <h2 class="text-title font-semibold tracking-tight">{title}</h2>
   <slot />
 </section>

@@ -26,10 +26,14 @@
   // Per-minute limits on /mcp: by IP for anonymous calls, by account for signed-in ones.
   "ratelimits": [
     { "name": "ANON_RATE_LIMIT", "namespace_id": "7101", "simple": { "limit": 60, "period": 60 } },
-    { "name": "USER_RATE_LIMIT", "namespace_id": "7102", "simple": { "limit": 300, "period": 60 } }
+    { "name": "USER_RATE_LIMIT", "namespace_id": "7102", "simple": { "limit": 300, "period": 60 } },
+    { "name": "TRY_RATE_LIMIT", "namespace_id": "7103", "simple": { "limit": 5, "period": 60 } }
   ],
+  // Workers AI, through AI Gateway: the homepage "try it" box (/api/try) writes a spec with TRY_MODEL.
+  // TRY_DAILY_CAP bounds the spend per UTC day; "0" switches try off.
+  "ai": { "binding": "AI" },
   // optional: /mcp works without a token, and a token or OAuth sign-in adds saved defaults and usage.
   // required: every /mcp call needs a token or OAuth sign-in. STATE_KEY (secret) is required for accounts.
-  "vars": { "AUTH_MODE": "optional" }
+  "vars": { "AUTH_MODE": "optional", "TRY_MODEL": "@cf/deepseek-ai/deepseek-v4.1-flash-1214", "TRY_DAILY_CAP": "500" }
   // Optional secret: `wrangler secret put AUTH_TOKEN` for one shared static bearer token on /mcp.
 }

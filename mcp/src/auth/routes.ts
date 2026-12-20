@@ -41,7 +41,7 @@ function isSecure(url: URL): boolean {
 }
 
 /** State-changing calls must come from this origin's own pages. */
-function sameOrigin(request: Request, url: URL): boolean {
+export function sameOrigin(request: Request, url: URL): boolean {
   const origin = request.headers.get('origin');
   if (origin) return origin === url.origin;
   return request.headers.get('sec-fetch-site') === 'same-origin';

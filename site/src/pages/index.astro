@@ -1,8 +1,7 @@
 ---
-// Two levels, per progressive disclosure: what everyone needs is visible (what it is, the endpoint,
-// how to connect, the loop); the reference detail sits behind labelled disclosures.
-// Hierarchy: one large element (the title), section titles, then body and small text; the endpoint
-// is the only emphasised container.
+// Order follows what a visitor needs: what it is and proof (try it, before and after), how to
+// connect, what they get, then how the loop works. Reference detail sits behind disclosures.
+// Hierarchy: one large element (the title), section titles, then body and small text.
 import Base from '@/layouts/Base.astro';
 import CodeBlock from '@/components/CodeBlock.astro';
 import Disclosure from '@/components/Disclosure.astro';
@@ -10,7 +9,8 @@ import EndpointField from '@/components/EndpointField.astro';
 import KeyList from '@/components/KeyList.astro';
 import Section from '@/components/Section.astro';
 import { SetupTabs } from '@/components/SetupTabs';
-import { API, ENDPOINT, HERO, META, NEXT_STEPS, REPO, SETUP, STEPS, SURFACES } from '@/lib/site';
+import { TryIt } from '@/components/TryIt';
+import { API, BEFORE_AFTER, ENDPOINT, FEATURES, HERO, META, NEXT_STEPS, REPO, SETUP, STEPS, SURFACES } from '@/lib/site';
 ---
 
 <Base title={META.title} description={META.description}>
@@ -18,18 +18,47 @@ import { API, ENDPOINT, HERO, META, NEXT_STEPS, REPO, SETUP, STEPS, SURFACES } f
     class="mx-auto flex max-w-content flex-col gap-section px-gutter py-page sm:px-gutter-wide sm:py-page-wide"
   >
     <header class="flex flex-col gap-stack">
-      <h1 class="text-display font-semibold tracking-tight">{HERO.title}</h1>
-      <p class="max-w-prose text-title">{HERO.lead}</p>
-      <p class="max-w-prose text-muted-foreground">{HERO.detail}</p>
+      <p class="text-small font-medium text-muted-foreground">{HERO.title}</p>
+      <h1 class="text-display font-semibold tracking-tight">{HERO.lead}</h1>
+      <p class="max-w-prose text-lead text-muted-foreground">{HERO.detail}</p>
+      <div class="flex flex-wrap items-center gap-stack-tight">
+        <a
+          href="#try"
+          class="inline-flex h-9 items-center rounded-md bg-primary px-gutter font-medium text-primary-foreground hover:bg-primary/90"
+          >Try it now</a
+        >
+        <a
+          href="#connect"
+          class="inline-flex h-9 items-center rounded-md border bg-background px-gutter font-medium shadow-xs hover:bg-accent"
+          >Connect your agent</a
+        >
+      </div>
       <p class="text-small text-muted-foreground">{HERO.meta.join(' · ')}</p>
     </header>
 
-    <div class="flex flex-col gap-stack rounded-xl border bg-card p-gutter shadow-sm sm:p-gutter-wide">
-      <p class="font-medium">Endpoint</p>
-      <EndpointField value={ENDPOINT} />
-    </div>
+    <section id="try" class="flex scroll-mt-page flex-col gap-stack rounded-xl border bg-card p-gutter shadow-sm sm:p-gutter-wide">
+      <h2 class="text-title font-semibold tracking-tight">Try it</h2>
+      <TryIt client:load />
+    </section>
 
-    <Section title="Connect">
+    <Section title="Before and after">
+      <div class="grid gap-stack sm:grid-cols-3 sm:gap-gutter">
+        <div class="flex flex-col gap-stack-tight">
+          <p class="text-small text-muted-foreground">You type</p>
+          <p class="rounded-lg border bg-muted px-inset-x py-inset-y font-mono text-code">{BEFORE_AFTER.before}</p>
+        </div>
+        <div class="flex flex-col gap-stack-tight sm:col-span-2">
+          <p class="text-small text-muted-foreground">Your agent works from (shortened)</p>
+          <CodeBlock title="spec.xml" code={BEFORE_AFTER.after} lang="xml" />
+        </div>
+      </div>
+    </Section>
+
+    <Section title="Connect" id="connect">
+      <div class="flex flex-col gap-stack-tight">
+        <p class="font-medium">Endpoint</p>
+        <EndpointField value={ENDPOINT} />
+      </div>
       <SetupTabs client:load>
         <CodeBlock slot="claudeCode" title="Terminal" code={SETUP.claudeCode} lang="bash" />
         <ol slot="chat" class="flex list-decimal flex-col gap-stack-tight pl-gutter text-muted-foreground">
@@ -37,10 +66,24 @@ import { API, ENDPOINT, HERO, META, NEXT_STEPS, REPO, SETUP, STEPS, SURFACES } f
         </ol>
         <CodeBlock slot="json" title="MCP client config" code={SETUP.json} lang="json" />
       </SetupTabs>
-      <a
-        href="/account"
-        class="self-start text-small underline underline-offset-4 hover:text-foreground">Get an API token</a
-      >
+      <p class="text-small text-muted-foreground">
+        No account needed. <a href="/account" class="underline underline-offset-4 hover:text-foreground"
+          >Sign in with a passkey</a
+        > to create API tokens, save defaults and see your usage.
+      </p>
+    </Section>
+
+    <Section title="What you get">
+      <ul class="grid gap-stack sm:grid-cols-2 sm:gap-gutter-wide">
+        {
+          FEATURES.map((f) => (
+            <li class="flex flex-col gap-inset-tight">
+              <span class="font-semibold">{f.title}</span>
+              <span class="text-muted-foreground">{f.body}</span>
+            </li>
+          ))
+        }
+      </ul>
     </Section>
 
     <Section title="How it works">

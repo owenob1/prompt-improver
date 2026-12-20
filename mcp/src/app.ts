@@ -2,11 +2,12 @@ import { OAuthProvider, type OAuthHelpers, type OAuthProviderOptions, getOAuthAp
 import { createMcpHandler } from '@modelcontextprotocol/server';
 import { handleAuth, handleAuthorize } from './auth/routes.js';
 import { AccountStore, type UserSettings } from './auth/store.js';
+import { handleTry, type TryEnv } from './try.js';
 import { PACK } from './generated/pack.js';
 import { setStateKey } from './handle.js';
 import { createServer, SERVER_NAME, SERVER_VERSION } from './server.js';
 
-export interface Env {
+export interface Env extends TryEnv {
   /** When set, /mcp requires `Authorization: Bearer <AUTH_TOKEN>` (same as the previous worker). */
   AUTH_TOKEN?: string;
   /** HMAC key (at least 32 bytes) that signs improve → validate handles. Unset: handles are unsigned. */
@@ -177,6 +178,7 @@ async function route(request: Request, env: Env, url: URL, oauth?: OAuthHelpers)
   if (url.pathname === '/oauth/authorize' && accountsEnabled(env) && oauth) {
     return handleAuthorize(request, url, { secret: env.STATE_KEY, store: new AccountStore(env.DB), oauth });
   }
+  if (url.pathname === '/api/try') return handleTry(request, env, url);
   // Everything else is the static page.
   if (url.pathname !== '/robots.txt' && isCrawler(request.headers.get('user-agent'))) {
     return new Response('Forbidden', { status: 403 });
