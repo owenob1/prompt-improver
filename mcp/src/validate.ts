@@ -295,6 +295,12 @@ export function validatePrompt(input: string, options: ValidateOptions = {}): Va
     warn(`complex prompt (${total} tasks) with no failure mode documentation — consider adding <known_failure_modes>`);
   }
 
+  if (anyLine(P, /(subagent|sub-agent|fan.out|parallel agents|swarm|worker agents)/is)) {
+    if (!anyLine(P, /(return.contract|verbatim|file:line|UNVERIFIED|cite.*source|source.*url)/is)) {
+      warn('fan-out prompt has no return contract — have each worker return claim, source (URL or file:line) and a verbatim quote, and mark unopened sources UNVERIFIED');
+    }
+  }
+
   out.push('');
   const w = warnings.length;
   if (errors.length === 0) {

@@ -584,6 +584,24 @@ else
 fi
 rm -f "$_ui"; unset _uiout
 
+# Fan-out prompts need a return contract (check 16).
+_fo=$(mktemp)
+{ cat examples/fixtures/valid-prompt.xml; printf '%s\n' 'Fan out to a subagent per module and collect results.'; } >"$_fo"
+_foout=$(bash scripts/validate-prompt.sh "$_fo" 2>&1 || true)
+if [[ "$_foout" == *"no return contract"* ]]; then
+  ok "fan-out warning fires without a return contract"
+else
+  bad "fan-out warning missing without a return contract"
+fi
+{ cat examples/fixtures/valid-prompt.xml; printf '%s\n' 'Fan out to a subagent per module; each returns a verbatim quote and file:line.'; } >"$_fo"
+_foout=$(bash scripts/validate-prompt.sh "$_fo" 2>&1 || true)
+if [[ "$_foout" == *"no return contract"* ]]; then
+  bad "fan-out warning fired despite a return contract"
+else
+  ok "fan-out warning silent with a return contract"
+fi
+rm -f "$_fo"; unset _foout
+
 # Large prompt with the <check> block near the top (SIGPIPE regression).
 {
   cat examples/fixtures/valid-prompt.xml

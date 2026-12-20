@@ -497,6 +497,16 @@ Both modes:
   - Launch multiple agents concurrently when tasks are independent
 ```
 
+### Evidence-gated fan-out
+
+- Route first: one agent for sequential, shared-state or small work. Fan out only to breadth-first work that splits into non-overlapping lanes.
+- Keep the base brief byte-identical across workers and append the lane brief last, so the cache hits.
+- Keep each worker's prompt under 100k tokens (Haiku 5.5 bills the whole request at 5x above that). Subagents start near 37k, so a 30k cap is unreachable.
+- End every brief with a return contract: at most N findings, each a one-sentence claim, its URL or file:line, and a verbatim quote copied from the raw source, not a fetch tool's summary. Mark anything unopened UNVERIFIED. No search logs or persuasive summaries.
+- The orchestrator drops unsourced, dead-link or misquoted findings with deterministic checks first, then re-opens only the sources behind claims it keeps.
+- State 2-3 pass/fail success criteria in one line first. Name missing data as a gap.
+- Leave out threat or firing language. In trap tests it was slower, no more accurate, and produced the only fake quote.
+
 ## Anti-patterns
 
 | Pattern | Problem |
@@ -509,6 +519,8 @@ Both modes:
 | Generic constraint dumps (same boilerplate in every prompt) | Dilutes task instructions. Write constraints specific to the task's failure modes |
 | Mandatory ceremony for simple tasks (TeamCreate for one file) | Adds overhead without value. Match ceremony to scope |
 | Emphasis saturation (>20% of rules at CRITICAL/NEVER) | Signal dilutes. Reserve top tiers for genuine consequences |
+| Threat or firing language for workers | No accuracy gain in tests, slower. Use a return contract |
+| Fetch-summary quotes | A fetch tool's summary passed off as a quote. Quote the raw source |
 
 
 ## Opus 5.5
