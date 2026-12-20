@@ -32,20 +32,23 @@ export function mintToken(): string {
   return TOKEN_PREFIX + randomId(32);
 }
 
-const keyCache = new Map<string, Promise<CryptoKey>>();
+// One derived key per purpose. The secret itself is never used as a map key; a changed
+// secret (new deploy) replaces the entry, and a failed import is not cached.
+const keyCache = new Map<string, { secret: string; key: Promise<CryptoKey> }>();
 
 /** HMAC key for one purpose, derived from STATE_KEY: HMAC(STATE_KEY, "prompt-improver:<purpose>"). */
 export function purposeKey(secret: string, purpose: string): Promise<CryptoKey> {
-  const cacheKey = `${purpose}\u0000${secret}`;
-  let key = keyCache.get(cacheKey);
-  if (!key) {
-    key = (async () => {
-      const root = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-      const derived = await crypto.subtle.sign('HMAC', root, enc.encode(`prompt-improver:${purpose}`));
-      return crypto.subtle.importKey('raw', derived, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
-    })();
-    keyCache.set(cacheKey, key);
-  }
+  const hit = keyCache.get(purpose);
+  if (hit && hit.secret === secret) return hit.key;
+  const key = (async () => {
+    const root = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const derived = await crypto.subtle.sign('HMAC', root, enc.encode(`prompt-improver:${purpose}`));
+    return crypto.subtle.importKey('raw', derived, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
+  })();
+  keyCache.set(purpose, { secret, key });
+  key.catch(() => {
+    if (keyCache.get(purpose)?.key === key) keyCache.delete(purpose);
+  });
   return key;
 }
 
