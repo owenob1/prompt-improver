@@ -1,0 +1,130 @@
+<context>
+  <project>Pure-Bash Agent Skill (no build step, no package manager). Bash 3.2 (macOS) and Linux are both supported, and CI runs on both. jq is optional, and every jq lookup has a Bash fallback. `mcp/` is a TypeScript Cloudflare Worker whose `mcp/scripts/pack.mjs` runs the real assembler.</project>
+  <scope>skills/prompt-improver/scripts/assemble-generation-prompt.sh, plus any helper it sources or calls (lib/settings.sh, gather-context.sh) when profiling shows that helper is where the time goes.</scope>
+  <conventions>
+    - lib/settings.sh must never assign SCRIPT_DIR; it uses _PI_* names. Smoke group [2/8] asserts this.
+    - Use printf '%s\n', not echo. Use grep … &lt;&lt;&lt;"$VAR" or [[ "$VAR" == *needle* ]], never echo "$VAR" | grep. Use POSIX classes only (no \s, \b, or BRE \|).
+    - Bash 3.2 rules: no mapfile, no ${var,,}, and ${arr[@]+"${arr[@]}"} for arrays that may be empty under set -u.
+    - Do not pipe large strings into an early-exiting grep -q under set -o pipefail, because SIGPIPE fails the script on Ubuntu CI.
+    - jq's // treats false as missing, so keep the explicit null checks used for booleans.
+    - gather-context.sh stays fixed-path probes plus git metadata: no recursive find, no glob search, no index. Smoke group [14] enforces this.
+    - mcp/src/assemble.ts mirrors the assembler's output, including the TARGET MODEL block and Unicode Tag stripping. mcp tests fail on output drift.
+  </conventions>
+  <current-behavior>Running `bash scripts/assemble-generation-prompt.sh "some request"` from skills/prompt-improver takes about 400 ms (user report, machine unspecified).</current-behavior>
+  <desired-behavior>The same command produces byte-identical output in measurably less wall time, on both the jq and no-jq paths.</desired-behavior>
+</context>
+
+<done>The median wall time of the assembler over 20 runs drops by at least 50% from the recorded baseline, output is byte-identical to the baseline for every sample request with and without jq, and both `bash tests/smoke-test.sh` and the mcp typecheck and tests exit 0.</done>
+
+<assumptions>
+  <assumption status="confirmed">The 400 ms figure is for assemble-generation-prompt.sh as a whole. (source: the request)</assumption>
+  <assumption status="default" category="output-format">The assembled prompt must stay byte-identical, including whitespace and block order. Reason: mcp/src/assemble.ts and pack.mjs depend on exact output, and changing output is a separate product change.</assumption>
+  <assumption status="default" category="scope">If profiling shows most of the time is in gather-context.sh or lib/settings.sh, optimise there too, within those files' existing rules. Reason: "make it faster" refers to the user-visible command, not one file.</assumption>
+  <assumption status="ask" category="range">What target matters to you: a fixed budget (for example under 100 ms on Linux CI), or simply "as fast as is safe"? Likely: under 100 ms, or at least 50% faster.</assumption>
+  <assumption status="default" category="measurement">Measure as the median of 20 runs on this machine with a warm git cache, recording the baseline before any edit. Reason: one-off timings of shell scripts vary by tens of milliseconds.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase in this order, and stop once the hot spots are known:
+  - Read CLAUDE.md sections "Conventions and traps" and "`mcp/` is generated from the skill".
+  - Read skills/prompt-improver/scripts/assemble-generation-prompt.sh in full, and note every external process it starts: cat, sed, awk, jq, git, command substitutions, subshells, and calls to gather-context.sh or load_settings.
+  - Profile one run with timestamps per line, for example `PS4='+ $EPOCHREALTIME ${BASH_SOURCE##*/}:${LINENO} ' bash -x scripts/assemble-generation-prompt.sh "some request" 2&gt;/tmp/asm-trace.txt`. Fall back to `date +%s%N` markers if EPOCHREALTIME is absent. Rank lines by elapsed time.
+  - Read mcp/scripts/pack.mjs to see how it invokes the assembler, so that its call still works.
+</research>
+
+<task id="1" name="baseline">
+  <description>Record the baseline timing and the reference outputs before any edit.</description>
+  <requirements>
+    - Pick 4 sample requests: a plain sentence, a request that is literally `-n`, a request containing quotes, $ and backticks, and a multi-line request.
+    - Save the assembler output for each to /tmp/asm-baseline/&lt;n&gt;.txt, once with the normal PATH and once with jq removed from PATH (no-jq variant).
+    - Record the median wall time of 20 runs, from a bash loop using `time` or EPOCHREALTIME, in TASKS.md.
+    - Record the top 5 slowest lines or commands from the profile in TASKS.md.
+  </requirements>
+  <verification>
+    - `ls /tmp/asm-baseline` shows 8 files, 4 requests × 2 PATH variants.
+    - TASKS.md contains the baseline median in ms and the ranked hot spots.
+  </verification>
+</task>
+
+<task id="2" name="optimise-hot-spots" depends-on="1">
+  <description>Remove the measured cost, starting with the largest hot spot, without changing output.</description>
+  <approach>
+    Commit before editing:
+    - Cut process forks, not logic. Replace `$(cat file)` with `$(&lt; file)` or a read loop. Merge repeated jq calls on the same file into one jq invocation that emits all needed values. Replace sed/awk for simple substitutions with parameter expansion when it is Bash 3.2-safe. Avoid re-sourcing lib/settings.sh or re-running load_settings when the values are already loaded.
+    - Rejected alternative: caching assembled output on disk. It adds invalidation risk for settings, references and repo state, and the forks are the likely cost.
+    - Change only lines the profile ranks as costly. Do not restructure the script.
+  </approach>
+  <acceptance_criteria>
+    - WHEN the assembler runs with any of the 4 sample requests, it SHALL print output byte-identical to /tmp/asm-baseline/&lt;n&gt;.txt (`cmp` exits 0).
+    - WHILE jq is absent from PATH, the assembler SHALL print output byte-identical to the no-jq baseline.
+    - The assembler SHALL finish with a median wall time over 20 runs of at most 50% of the recorded baseline.
+    - IF the request is literally `-n`, THEN the assembler SHALL include `-n` verbatim inside &lt;raw-request-to-improve&gt;.
+  </acceptance_criteria>
+  <examples>
+    <example>
+      <input>`body=$(cat "$ref_dir/xml-template.md")` called once per reference file</input>
+      <output>`body=$(&lt; "$ref_dir/xml-template.md")`</output>
+      <reasoning>This is the same bytes with one fewer fork. $(&lt; file) works in Bash 3.2, and trailing-newline stripping is identical to $(cat).</reasoning>
+    </example>
+    <example>
+      <input>Five separate `jq -r '.generation.x' settings.json` calls</input>
+      <output>One jq call that prints the five values tab-separated, read with `IFS=$'\t' read -r a b c d e`, with the Bash fallback left unchanged</output>
+      <reasoning>Four jq startups are removed. Booleans still need explicit null checks inside the single jq filter, because // treats false as missing.</reasoning>
+    </example>
+    <example>
+      <input>A `grep -q` over the whole assembled prompt piped from printf</input>
+      <output>`[[ "$prompt" == *needle* ]]`</output>
+      <reasoning>This is faster and avoids the SIGPIPE failure under pipefail on Ubuntu CI. Even if it were not a hot spot, it would still be a trap to fix only when touched.</reasoning>
+    </example>
+  </examples>
+  <verification>
+    - `for f in 1 2 3 4; do cmp &lt;(bash scripts/assemble-generation-prompt.sh "$(&lt; /tmp/asm-req/$f)") /tmp/asm-baseline/$f.txt; done` prints nothing, then repeat with jq removed from PATH.
+    - Re-run the 20-run timing loop and record the new median next to the baseline in TASKS.md.
+    - `bash -n` on every changed script exits 0.
+  </verification>
+</task>
+
+<task id="3" name="regression-suite" depends-on="2">
+  <description>Confirm the skill and the MCP port still agree.</description>
+  <verification>
+    - `bash tests/smoke-test.sh` exits 0, including groups [2/8] and [14].
+    - `cd mcp &amp;&amp; npm ci &amp;&amp; npm run typecheck &amp;&amp; npm test` exits 0.
+    - If any user-visible behaviour or timing claim changed, add a line to CHANGELOG.md.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential. Keep the baseline, hot spots and new timings in TASKS.md.</strategy>
+  <constraints>
+    - Output must not change by a single byte: mcp/src/assemble.ts mirrors it, and pack.mjs hashes it. If a speed-up would need different output, drop that speed-up.
+    - Keep gather-context.sh fixed-path. Do not add find, globs, or a background index to save time.
+    - Keep every Bash fallback for no-jq working. Faster jq paths must not remove them.
+    - Keep Bash 3.2 compatibility. EPOCHREALTIME is for profiling only, not in shipped code.
+    - Tests check correctness: implement the general logic, and do not delete, skip or loosen existing assertions to get a pass. If a test is wrong, report it instead of changing it.
+  </constraints>
+  <out-of-scope>
+    - Changing reference content, block order, or prompt wording.
+    - Rewriting the assembler in another language.
+    - Optimising generate-prompt.sh or the backends beyond what the assembler calls.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository (the /tmp baseline files are allowed).
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If most of the 400 ms is irreducible, for example git metadata in gather-context.sh, name it once with its measured cost and continue optimising the rest. Do not cache or skip it as a workaround.
+  </escape>
+</execution>
+
+<check>
+  - Re-read every changed file: no leftover profiling lines, no echo of user text, no Bash 4-only syntax.
+  - Re-run the cmp loop for both PATH variants, then `bash tests/smoke-test.sh` and `cd mcp &amp;&amp; npm run typecheck &amp;&amp; npm test`.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails.
+  - Report baseline vs new median in ms, and status per acceptance criterion: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

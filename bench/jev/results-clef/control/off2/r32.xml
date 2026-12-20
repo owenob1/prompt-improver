@@ -1,0 +1,86 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill under skills/prompt-improver/ (no build step), plus mcp/ (a TypeScript Cloudflare Worker serving the skill's rules over MCP) and site/ (the Astro + shadcn/ui info page served at /). CI runs `bash tests/smoke-test.sh` and, for mcp/, `npm ci && npm run typecheck && npm test`.</project>
+  <scope>Not stated. The raw request is "make it better", with no prior conversation, so neither the target nor the meaning of "better" is known.</scope>
+  <conventions>
+    - Installable content lives only in skills/prompt-improver/. plugins/prompt-improver/skills/prompt-improver is a symlink back to it.
+    - SKILL.md and references/ are the product. The generator reads them verbatim, so edits must follow references/prompting-principles.md.
+    - mcp/src/validate.ts and mcp/src/assemble.ts are line-for-line ports of validate-prompt.sh and assemble-generation-prompt.sh. Change each pair together.
+    - Bash 3.2 and BSD grep must keep working. jq is optional, so every table in runtime-defaults.json has a Bash fallback in lib/settings.sh.
+    - The Jev fast path (fast_path.mode) is experimental, opt-in and fail-open.
+    - Recent work: de12631 (Clef on Workers AI as a fast-path decision provider) and 7e8b8e0 (Prompt Improver v2).
+  </conventions>
+</context>
+
+<done>A ranked list of at most 8 improvement candidates, each with file evidence, expected benefit, risk and a verification command, is delivered for the user to choose from, and no files are changed.</done>
+
+<assumptions>
+  <assumption status="confirmed">Output mode is plan: propose changes, do not make them. (source: the request's mode)</assumption>
+  <assumption status="ask" category="scope">What does "it" refer to? Likely: the generated specs (SKILL.md and references/), the Jev fast path from the latest commits, the MCP server, or the site/ page.</assumption>
+  <assumption status="ask" category="terminology">What does "better" mean here? Likely: higher-quality output specs, fewer generation failures or bounces, lower latency or cost, or clearer docs and site copy.</assumption>
+  <assumption status="default" category="ordering">If the user does not answer, focus on the Jev fast path, since it is the most recently changed area. Reason: recent commits are the most likely referent of "it".</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase in tiers, and stop once the candidates are grounded:
+  - Tier 1: CLAUDE.md, AGENTS.md, CHANGELOG.md (latest entries), README.md.
+  - Tier 2: one batch of targeted reads in the chosen area. For specs: skills/prompt-improver/SKILL.md and references/. For the fast path: docs/investigations/jev-v2-architecture.md and bench/jev/. For MCP: mcp/src/server.ts, validate.ts, assemble.ts.
+  - Run `git log --oneline -20` and `git status` to see what is in flight.
+  - Record each smoke-test and mcp test failure verbatim. A failing check is a candidate in its own right.
+</research>
+
+<task id="1" name="baseline-and-candidates">
+  <description>Establish the current state, then propose ranked improvements in the area the user names, or in the default area if they do not answer.</description>
+  <requirements>
+    - Run the baseline commands first, and record pass/fail with the exact output of each failure.
+    - Back each candidate with file:line evidence, the user-visible benefit stated concretely (an exit code, a validator warning removed, latency in seconds, a failing test fixed), the files it touches, a risk level and the command that would prove it.
+    - Rank candidates by benefit divided by risk. List at most 8.
+    - Flag any candidate that breaks a paired-file rule (validate.sh↔validate.ts, assemble.sh↔assemble.ts, JSON tables↔Bash fallbacks) and name both files.
+  </requirements>
+  <examples>
+    <example>
+      <input>Smoke group [11] fails because a model alias exists in runtime-defaults.json but not in _builtin_normalize_model_id.</input>
+      <output>Rank 1: add the alias to the Bash case. Benefit: CI passes and the no-jq path works. Risk: low. Verify: bash tests/smoke-test.sh exits 0.</output>
+      <reasoning>A failing check is concrete and verifiable, which beats speculative polish.</reasoning>
+    </example>
+    <example>
+      <input>"Rewrite references/prompting-principles.md to be clearer."</input>
+      <output>Leave it out, or reframe it as a named section with a specific defect and an example spec showing the effect.</output>
+      <reasoning>"Clearer" has no observable oracle. Changes to references/ alter every generated spec, so they need evidence.</reasoning>
+    </example>
+  </examples>
+  <verification>
+    - `bash tests/smoke-test.sh`: record the exit code and any failing group.
+    - `cd mcp && npm ci && npm run typecheck && npm test`: record the exit code.
+    - `git status --porcelain` prints nothing (no files changed).
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: answers to the questions, then the baseline, then the candidates. Implementation waits for the user to pick candidates.</strategy>
+  <constraints>
+    - Do not edit files in this run. The deliverable is the ranked list.
+    - Do not propose turning fast_path.mode on by default. It ships off because the request leaves the machine.
+    - Do not propose adding codebase search to gather-context.sh or the generator. Smoke group [14] forbids it by design.
+    - Do not propose duplicating skill files at the repo root, or hand-editing mcp/src/generated/pack.ts.
+  </constraints>
+  <stops>
+    - Ask the two open questions above before the deep exploration. They decide where the work goes.
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If the chosen area has no defensible improvement, or the baseline is already broken in a way that blocks evaluation, say so once and report what was found. Do not invent changes to fill the list.
+  </escape>
+</execution>
+
+<check>
+  - Confirm no files were changed (`git status --porcelain` is empty).
+  - Confirm each candidate cites file:line evidence and a runnable verification command.
+  - Report the baseline results verbatim.
+  - Report:
+    Blocked on me: (answers to the scope and "better" questions)
+    Changed: none
+    Found: (the ranked candidates)
+    Unconfirmed: (what was not checked, and where you looked)
+</check>

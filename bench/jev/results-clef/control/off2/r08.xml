@@ -1,0 +1,121 @@
+<context>
+  <project>Pure-Bash Agent Skill (no build step, no package manager). jq is optional at runtime. Bash 3.2 (macOS) and Linux are both supported, and CI runs on Ubuntu and macOS. `mcp/` is a TypeScript Cloudflare Worker whose `mcp/src/validate.ts` is a line-for-line port of `validate-prompt.sh`.</project>
+  <scope>
+    - skills/prompt-improver/scripts/validate-prompt.sh: add the flag.
+    - skills/prompt-improver/scripts/smoke-test.sh: add coverage.
+    - CHANGELOG.md: user-facing entry.
+    - Read only: skills/prompt-improver/examples/fixtures/valid-prompt.xml and invalid-prompt.xml, mcp/src/validate.ts, mcp/test/validate.test.ts.
+  </scope>
+  <conventions>
+    - Never `echo "$VAR"`. Use `printf '%s\n'`. Use `grep … <<<"$VAR"`, not `echo | grep`.
+    - Use POSIX classes only (`[[:space:]]`, `grep -w`). Do not use `\s`, `\b`, or BRE `\|`.
+    - Bash 3.2 rules: no `mapfile`, no `${var,,}`, and use `${arr[@]+"${arr[@]}"}` on arrays that may be empty under `set -u`.
+    - Do not pipe large strings into `grep -q` under `pipefail`. Use `[[ "$VAR" == *needle* ]]` instead.
+    - Every table lookup works without jq. That rule applies to JSON output too.
+    - Smoke group [1/8] runs `bash -n` over every script.
+  </conventions>
+  <current-behavior>validate-prompt.sh prints human-readable errors and warnings. It exits 0 when the spec is valid and 1 when it is invalid. Its checks include: `<task>` present, `<verification>` per task, a `<check>` block that re-reads files, vague adjectives, emphasis saturation above 20%, missing `<escape>`, UI tasks without visual verification, and the open-questions (`ask`) warning.</current-behavior>
+  <desired-behavior>`validate-prompt.sh --json <file>` prints a single JSON document on stdout that CI can parse. Exit codes stay the same. Output without the flag stays byte-identical to today's output.</desired-behavior>
+</context>
+
+<done>`validate-prompt.sh --json` on both fixtures prints JSON that `python3 -c 'import json,sys; json.load(sys.stdin)'` accepts, with the same exit codes as text mode, and `bash tests/smoke-test.sh` plus `cd mcp && npm test` both pass.</done>
+
+<assumptions>
+  <assumption status="confirmed">The consumer is CI, so the output must be machine-parseable on stdout (source: the request).</assumption>
+  <assumption status="confirmed">jq may be absent, so the script builds the JSON itself, in Bash (source: CLAUDE.md "jq is optional").</assumption>
+  <assumption status="default" category="output format">The schema is `{"valid": bool, "file": string, "errors": [{"check": string, "message": string}], "warnings": [{"check": string, "message": string}], "counts": {"errors": n, "warnings": n}}`. Reason: flat, stable keys that CI can test with one `jq -e .valid`.</assumption>
+  <assumption status="default" category="failure handling">Exit codes in JSON mode match text mode: 0 for valid, 1 for invalid, and the existing usage-error code for bad usage. Reason: CI may branch on exit status and should not have to parse JSON just to fail a job.</assumption>
+  <assumption status="default" category="failure handling">Usage errors (missing file, unknown flag) keep their current stderr text and exit code even when `--json` is set. Reason: there is no spec to report on.</assumption>
+  <assumption status="default" category="scope">The MCP `validate_prompt` tool and `mcp/src/validate.ts` are not changed. Reason: the request targets the shell script, and default text output stays identical, so the drift test still holds.</assumption>
+  <assumption status="ask" category="output format">Is the schema above acceptable as a stable public contract, or does CI need a different shape? Likely: the schema above, or SARIF/JUnit-style output for a specific CI reporter.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase, in this order, and stop once these points are known:
+  - CLAUDE.md and AGENTS.md: already summarised above.
+  - Read skills/prompt-improver/scripts/validate-prompt.sh in full. Note how it parses arguments, where each error and warning is emitted, its exact exit codes, and whether its output goes to stdout or stderr.
+  - Read skills/prompt-improver/scripts/smoke-test.sh to find the group that already exercises validate-prompt.sh.
+  - Read mcp/test/validate.test.ts to confirm what "output drift" compares, so default output stays identical.
+</research>
+
+<task id="1" name="json-flag">
+  <description>Add a `--json` flag to validate-prompt.sh. Errors and warnings are collected into arrays, and the text or JSON renderer runs at the end.</description>
+  <approach>
+    Commit before editing:
+    - Record each finding with a short check id and its message in parallel Bash arrays, then render once at the end. Do not scatter `if json` branches through every check, because that duplicates each message and invites drift.
+    - Text mode renders exactly the lines it prints today, in the same order and on the same stream.
+    - Escape JSON in a pure-Bash helper: backslash, double quote, and control characters (\n, \t, \r, and others as \u00XX). jq is not used, even when present, so output is identical with and without jq.
+  </approach>
+  <requirements>
+    - `--json` is accepted before or after the file argument, and the usage/help text documents it.
+    - In JSON mode, stdout holds only the JSON document. Nothing else is written to stdout.
+    - Check ids are stable kebab-case strings derived from each existing check, for example `missing-task`, `task-missing-verification`, `check-missing-reread`, `vague-adjectives`, `emphasis-saturation`, `missing-escape`, `ui-missing-visual-verification`, and `open-questions`. Use the checks that actually exist in the file.
+    - Messages in JSON carry the same wording as the text-mode lines, minus any prefix or colour.
+  </requirements>
+  <acceptance_criteria>
+    - WHEN run with `--json` on valid-prompt.xml, the script SHALL exit 0 and print JSON whose `valid` is `true` and whose `errors` is `[]`.
+    - WHEN run with `--json` on invalid-prompt.xml, the script SHALL exit 1 and print JSON whose `valid` is `false` and whose `counts.errors` is at least 1.
+    - WHEN run without `--json`, the script SHALL produce stdout, stderr, and an exit code byte-identical to the pre-change script on both fixtures.
+    - IF a message contains `"`, `\`, or a newline, THEN the JSON output SHALL still parse.
+    - WHERE jq is absent from PATH, the script SHALL produce the same JSON bytes as with jq present.
+  </acceptance_criteria>
+  <verification>
+    - `cd skills/prompt-improver && git stash && for f in valid invalid; do bash scripts/validate-prompt.sh examples/fixtures/$f-prompt.xml >/tmp/before-$f.out 2>/tmp/before-$f.err; printf '%s\n' "$?" >>/tmp/before-$f.err; done; git stash pop`, then repeat into /tmp/after-* and run `diff` on each pair. Expect no differences.
+    - `bash scripts/validate-prompt.sh --json examples/fixtures/valid-prompt.xml | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["valid"] is True'; printf '%s\n' "${PIPESTATUS[0]}"`. Expect exit 0 printed.
+    - `bash scripts/validate-prompt.sh --json examples/fixtures/invalid-prompt.xml | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["valid"] is False and d["counts"]["errors"]>=1'; printf '%s\n' "${PIPESTATUS[0]}"`. Expect 1.
+    - `bash -n scripts/validate-prompt.sh` exits 0.
+  </verification>
+</task>
+
+<task id="2" name="smoke-and-changelog" depends-on="1">
+  <description>Cover the flag in the skill smoke test, including a no-jq PATH and a message with characters that need escaping, and add a CHANGELOG entry.</description>
+  <requirements>
+    - Add cases to the existing validate-prompt group in skills/prompt-improver/scripts/smoke-test.sh. Assert exit codes, `"valid":true` and `"valid":false`, and JSON parseability with python3 when present. Assert with `[[ … == *…* ]]`, not `grep -q` on a pipe.
+    - Add one case under a PATH without jq, following the existing no-jq pattern in the smoke tests.
+    - Add one case using a temporary spec that triggers a warning whose message contains a quote or a backslash, and assert it parses.
+    - Add a CHANGELOG.md entry describing `--json`, its schema, and the unchanged exit codes.
+  </requirements>
+  <verification>
+    - `bash skills/prompt-improver/scripts/smoke-test.sh` exits 0.
+    - `bash tests/smoke-test.sh` exits 0.
+    - `cd mcp && npm ci && npm run typecheck && npm test` exits 0, confirming no drift against validate.ts.
+    - `grep -n -- '--json' CHANGELOG.md` shows the new entry.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: task 1, then task 2.</strategy>
+  <constraints>
+    - Leave default text output byte-identical. mcp/test/validate.test.ts compares the TS port against this script, so any change in text mode breaks the MCP job.
+    - Do not change any validation rule, threshold, or the open-questions warning. ASK_THRESHOLD in mcp/src/server.ts must keep agreeing with it.
+    - Do not make jq a dependency, and do not call jq in the JSON path.
+    - Tests check correctness. Implement the general logic, and do not delete, skip, or loosen existing assertions in either smoke test or validate.test.ts to get a pass. If a test is wrong, report it instead of changing it.
+  </constraints>
+  <out-of-scope>
+    - Adding `--json` to generate-prompt.sh or other scripts.
+    - Changing mcp/src/validate.ts or the MCP tool's output.
+    - Adding a CI workflow step that consumes the JSON.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If keeping text output byte-identical conflicts with collecting findings first (for example, if the script exits early mid-check), name that once. Keep early exits in text mode and continue with the JSON path. Do not change text output to work around it.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read validate-prompt.sh, smoke-test.sh, and CHANGELOG.md. Confirm there are no placeholders, no `echo "$…"` on user text, and no `mapfile`, `${var,,}`, or non-POSIX regex.
+  - Run `bash -n skills/prompt-improver/scripts/validate-prompt.sh`, `bash tests/smoke-test.sh`, and `cd mcp && npm test`.
+  - Re-run the before/after diff from task 1 and confirm it is empty.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, and how to show it fails. Fix those and re-run the commands above.
+  - Report status (done / partial / skipped) for each acceptance criterion.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

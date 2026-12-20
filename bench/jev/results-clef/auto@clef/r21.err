@@ -1,0 +1,17 @@
+fast-path: jev L1 1598ms, prior 1968ms, L1b 1449ms — triage=rough cell=none fit=? target=site/package.json multi=0.0149 clarity=1.3509 risk=1.1613 complexity=2.4767
+fast-path: tier C: high complexity (2.4767); LLM (high tier) with Jev grounding (4125ms)
+Gathered deterministic project context (4581 bytes).
+Using backend: claude via host CLI (claude) (model: opus)
+Trying backend: claude (model: opus)
+PASS: task blocks found (3)
+PASS: all tasks have verification (3/3)
+PASS: check block present
+PASS: typecheck/static-analysis command found
+PASS: escape clause present
+PASS: done line present
+PASS: stops block present
+PASS: assumptions block present
+WARN: no approach block — add one only when two designs were real, and state the choice
+PASS: check block re-reads changed files
+
+VALIDATION: PASS (1 warning(s))

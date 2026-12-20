@@ -1,0 +1,137 @@
+<context>
+  <project>Pure-Bash Agent Skill (no build step, no package manager). `mcp/` is a TypeScript Cloudflare Worker whose `mcp/src/validate.ts` is a line-for-line port of `validate-prompt.sh`; `mcp/test/validate.test.ts` fails on any output drift between the two.</project>
+  <scope>`skills/prompt-improver/scripts/validate-prompt.sh` (add `--json`), `skills/prompt-improver/scripts/smoke-test.sh` (new cases), `CHANGELOG.md`. The script lives under `skills/prompt-improver/`; `plugins/prompt-improver/skills/prompt-improver` is a symlink to it, so edit only the canonical path.</scope>
+  <conventions>
+    - Bash 3.2 (macOS) is supported: no `mapfile`, no `${var,,}`, guard possibly-empty arrays under `set -u` with `${arr[@]+"${arr[@]}"}`.
+    - jq is optional at runtime. The JSON output must be produced by pure Bash, never by piping through jq.
+    - Never `echo "$VAR"` with user-derived text; use `printf '%s\n'`. Never pipe large strings into an early-exiting `grep -q` under `set -o pipefail`; use `[[ "$VAR" == *"needle"* ]]`.
+    - Use POSIX classes (`[[:space:]]`), not `\s`/`\b`/BRE `\|`; CI runs macOS too.
+    - The validator requires `<task>`, a `<verification>` per task, a `<check>` block with file re-read; it warns on vague adjectives, emphasis saturation above 20%, missing `<escape>`, UI tasks without visual verification, and open questions (which must agree with `ASK_THRESHOLD` in `mcp/src/server.ts`).
+    - Update `CHANGELOG.md` for user-facing changes.
+  </conventions>
+  <current-behavior>`validate-prompt.sh FILE` prints human-readable errors and warnings and exits 0 (valid) or 1 (invalid). CI has to scrape that text.</current-behavior>
+  <desired-behavior>`validate-prompt.sh --json FILE` prints one JSON object on stdout with the same verdict, errors and warnings, and the same exit code. Default (no flag) output is byte-for-byte unchanged.</desired-behavior>
+</context>
+
+<done>`bash scripts/validate-prompt.sh --json` on both fixtures prints a single parseable JSON object whose `valid` and exit code match the text mode, the default text output is unchanged, and `bash tests/smoke-test.sh` and `cd mcp && npm test` both exit 0.</done>
+
+<assumptions>
+  <assumption status="confirmed">Exit codes stay 0 = valid, 1 = invalid in both modes (source: CLAUDE.md command examples; callers branch on them).</assumption>
+  <assumption status="confirmed">The JSON must be emitted without jq (source: CLAUDE.md "jq is optional").</assumption>
+  <assumption status="default" category="output format">Schema: `{"version":1,"file":"<path>","valid":true|false,"errors":["..."],"warnings":["..."],"error_count":N,"warning_count":N}`. Each array entry is the message text exactly as text mode prints it, minus any leading severity marker/prefix and colour codes. Reason: CI needs a verdict plus counts; reusing the text keeps one source of truth and a `version` key lets the shape grow.</assumption>
+  <assumption status="default" category="ordering">Errors and warnings appear in the order the checks run, same as text mode. Reason: deterministic output that diffs cleanly.</assumption>
+  <assumption status="default" category="failure handling">Usage errors (missing file, unknown flag) keep their current stderr text and exit code even with `--json`; stdout stays empty. Reason: a usage error is not a validation result, and CI already treats nonzero-with-empty-stdout as a hard failure.</assumption>
+  <assumption status="default" category="scope">`--json` is accepted before or after the file argument. If the script already accepts several files or stdin, `--json` emits one object per invocation containing a `results` array only in that case; read the arg parser first and pick the shape that matches what it accepts. Reason: avoids inventing input modes the script does not have.</assumption>
+  <assumption status="default" category="scope">The MCP `validate_prompt` tool and `mcp/src/validate.ts` are not changed. Reason: the port mirrors text-mode checks and messages, which this change leaves intact; the MCP tool already returns structured data.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase (tier 1, then one batch of targeted reads; stop once these are known):
+  - Read `skills/prompt-improver/scripts/validate-prompt.sh` end to end: argument parsing, how each error/warning is printed (helper functions, prefixes, colours, stdout vs stderr), and where the exit code is decided.
+  - Read `mcp/test/validate.test.ts` to confirm how it invokes the shell script, so the default output it compares against stays untouched.
+  - Read the smoke-test group in `skills/prompt-improver/scripts/smoke-test.sh` that exercises `validate-prompt.sh`, and the no-jq `PATH` setup used by groups `[19]`–`[24]`, to follow their pattern.
+</research>
+
+<task id="1" name="json-output-mode">
+  <description>Add a `--json` flag to `validate-prompt.sh` that reports the same checks as one JSON object on stdout.</description>
+
+  <approach>
+    Commit before editing:
+    - Route every error and warning through the script's existing reporting helpers (add them if messages are printed inline), and have those helpers append to `_errors`/`_warnings` arrays when `--json` is set instead of printing. Emit the object once, at the end, right before the existing exit.
+    - Rejected: running the text mode and post-processing it with sed/awk. It couples the JSON to presentation details and breaks silently when a message format changes.
+    - Escape strings with a pure-Bash `_json_escape` (parameter expansion): backslash first, then `"`, newline, carriage return, tab, and strip or `\u00XX`-encode remaining control characters. Works on Bash 3.2.
+  </approach>
+
+  <requirements>
+    - In `--json` mode stdout contains exactly one JSON object followed by a newline; no banner, colour codes or text lines on stdout.
+    - Text mode output (stdout and stderr) is byte-identical to before for both fixtures.
+    - Messages containing `"`, `\`, tabs or newlines produce valid JSON.
+    - `--help`/usage text, if the script has one, mentions `--json`.
+  </requirements>
+
+  <acceptance_criteria>
+    - WHEN `validate-prompt.sh --json examples/fixtures/valid-prompt.xml` runs, the script SHALL exit 0 and print an object with `"valid":true` and `"error_count":0`.
+    - WHEN `validate-prompt.sh --json examples/fixtures/invalid-prompt.xml` runs, the script SHALL exit 1 and print an object with `"valid":false` and `error_count` ≥ 1.
+    - WHEN `--json` is given after the file argument, the script SHALL produce the same output as when it is given before.
+    - WHEN `jq` is absent from `PATH`, the script SHALL still print valid JSON.
+    - IF the file argument does not exist, THEN the script SHALL keep its current stderr message and exit code and print nothing on stdout.
+    - The `error_count` and `warning_count` values SHALL equal the lengths of the `errors` and `warnings` arrays.
+  </acceptance_criteria>
+
+  <examples>
+    <example>
+      <input>`bash scripts/validate-prompt.sh --json examples/fixtures/valid-prompt.xml`</input>
+      <output>`{"version":1,"file":"examples/fixtures/valid-prompt.xml","valid":true,"errors":[],"warnings":[],"error_count":0,"warning_count":0}` and exit 0</output>
+      <reasoning>Valid file, no warnings: empty arrays, not missing keys, so CI can index them unconditionally.</reasoning>
+    </example>
+    <example>
+      <input>A spec that passes structure checks but uses a vague adjective</input>
+      <output>`"valid":true`, `"warnings":["<the vague-adjective warning text as text mode prints it>"]`, `"warning_count":1`, exit 0</output>
+      <reasoning>Warnings never flip the verdict or the exit code; JSON mode reports the verdict text mode would give.</reasoning>
+    </example>
+    <example>
+      <input>A warning message whose text quotes the adjective, e.g. `found "robust"`</input>
+      <output>`"found \"robust\""` inside the array</output>
+      <reasoning>Edge case: quotes from the message must be escaped, or CI's parser fails on exactly the prompts it needs to flag.</reasoning>
+    </example>
+  </examples>
+
+  <verification>
+    - `cd skills/prompt-improver && bash scripts/validate-prompt.sh --json examples/fixtures/valid-prompt.xml | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["valid"] is True and d["error_count"]==len(d["errors"])'` exits 0, and the validator itself exited 0 (check with `${PIPESTATUS[0]}`).
+    - Same for `examples/fixtures/invalid-prompt.xml`: parses, `valid` is false, validator exit code 1.
+    - Save text-mode output of both fixtures from `git stash`ed code and from the new code; `diff` shows no difference.
+    - `env -i PATH=<smoke-test no-jq PATH> bash scripts/validate-prompt.sh --json examples/fixtures/invalid-prompt.xml` still parses with python3.
+  </verification>
+</task>
+
+<task id="2" name="smoke-tests-and-docs" depends-on="1">
+  <description>Cover the new exit paths in the skill smoke test and document the flag.</description>
+  <requirements>
+    - Add cases to the smoke-test group that exercises `validate-prompt.sh`: valid fixture (exit 0, `"valid":true`), invalid fixture (exit 1, `"valid":false`), flag-after-file, and a no-jq `PATH` run. Assert with `[[ "$out" == *'"valid":true'* ]]`, not `grep -q` in a pipeline.
+    - Add a temp fixture (created in the test's temp dir, not committed) whose warning text contains `"` and `\`, and assert the output parses with python3 when python3 is available; skip that one assertion otherwise.
+    - Add a `CHANGELOG.md` entry describing `--json` and its schema; add `--json` to the validate example in `CLAUDE.md`'s Commands block.
+  </requirements>
+  <verification>
+    - `bash skills/prompt-improver/scripts/smoke-test.sh` exits 0 and the new cases appear in its output.
+    - `bash tests/smoke-test.sh` exits 0.
+    - `cd mcp && npm ci && npm run typecheck && npm test` exits 0 (proves text output did not drift from the TS port).
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: task 2 depends on the flag existing.</strategy>
+  <constraints>
+    - Do not change any existing message text, ordering or exit code in text mode; `mcp/test/validate.test.ts` compares it line for line with `mcp/src/validate.ts`.
+    - Keep the open-questions warning threshold as it is; it must agree with `ASK_THRESHOLD` in `mcp/src/server.ts`.
+    - Do not call jq, python or node from `validate-prompt.sh`; tests may use python3 to parse.
+    - Edit only under `skills/prompt-improver/`; do not touch the `plugins/` symlink or copy files to the repo root.
+    - Tests check correctness: implement the general logic, and do not delete, skip or loosen existing assertions to get a pass; if a test is wrong, report it instead of changing it.
+  </constraints>
+  <out-of-scope>
+    - Changes to `mcp/src/validate.ts`, the MCP `validate_prompt` tool, or the `mcp/` pack.
+    - New validation rules or changed warning wording.
+    - A `--json` flag on `generate-prompt.sh`.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If some message is currently printed in a way that cannot be captured without changing text-mode output, name that message once and continue with the rest. Do not alter the text output to make capture easier.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read every changed file (`validate-prompt.sh`, `smoke-test.sh`, `CHANGELOG.md`, `CLAUDE.md`); confirm no placeholders, no `echo "$msg"`, no `mapfile`, no unguarded empty-array expansion.
+  - Run `bash -n skills/prompt-improver/scripts/validate-prompt.sh`.
+  - Run `bash tests/smoke-test.sh` and `cd mcp && npm test`.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails. Fix those and re-run the commands above.
+  - Report status for each acceptance criterion: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed: (include where you looked)
+</check>

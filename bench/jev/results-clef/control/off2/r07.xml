@@ -1,0 +1,120 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill under `skills/prompt-improver/`, `mcp/` (a TypeScript Cloudflare Worker serving the skill over MCP), and `site/` (an Astro + shadcn/ui info page that the worker serves at `/`). CI is GitHub Actions.</project>
+  <scope>Unknown. The deterministic context shows no reports page. The only UI in the repo is `site/`, which CLAUDE.md describes as an info page. Locating the reports page is task 1.</scope>
+  <conventions>
+    - `mcp/` is generated from the skill. Do not hand-copy skill content into it.
+    - Update `CHANGELOG.md` for user-facing changes.
+    - Full suite: `bash tests/smoke-test.sh`. MCP job: `cd mcp && npm ci && npm run typecheck && npm test`.
+  </conventions>
+  <current-behavior>The reports page has no way to download its data.</current-behavior>
+  <desired-behavior>A user on the reports page can download the report data as a CSV file.</desired-behavior>
+</context>
+
+<done>The reports page has an "Export CSV" control that downloads an RFC 4180 CSV of the report rows, and all of these exit 0: the test suite, the typecheck, and `bash tests/smoke-test.sh`.</done>
+
+<assumptions>
+  <assumption status="ask" category="scope">Which page is "the reports page"? The project context shows no reports page, only the `site/` info page and the `mcp/` worker. Likely: a page in `site/` that does not exist yet (so it must be built first), or a page in a different repository.</assumption>
+  <assumption status="ask" category="collection semantics">Should the export contain only the rows currently shown (after filters, sorting and pagination), or the full dataset? Likely: the current filtered and sorted view with all pages, or the full unfiltered dataset.</assumption>
+  <assumption status="default" category="output format">Use RFC 4180 CSV: comma delimiter, CRLF line endings, UTF-8 with a BOM, and a header row built from the visible column labels in on-screen order. Reason: Excel needs the BOM to open non-ASCII text correctly.</assumption>
+  <assumption status="default" category="failure handling">Prefix any cell that starts with `=`, `+`, `-`, `@`, tab or carriage return with a single quote. Reason: this prevents CSV formula injection when the file is opened in a spreadsheet.</assumption>
+  <assumption status="default" category="collections">If there are zero rows, still download a file containing only the header row. Use an empty cell for null or undefined values. Reason: the file stays predictable, and the export never fails silently.</assumption>
+  <assumption status="default" category="terminology">Name the file `report-YYYY-MM-DD.csv`, using the user's local date. Reason: files from repeated exports sort by date.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase in tiers. Stop once the target files are known.
+  - Tier 1: read `CLAUDE.md`, `AGENTS.md`, and any nested `CLAUDE.md` or `AGENTS.md` under `site/` and `mcp/`.
+  - Tier 2: make one batch of searches with `rg -i "report" site mcp` and `rg -i "csv" site mcp`. Read `site/package.json` and `mcp/package.json` for the typecheck, test and build scripts.
+  - Record the reports page file, its data source, the column definitions, and the exact verification commands before starting task 2.
+</research>
+
+<task id="1" name="locate-reports-page">
+  <description>Find the reports page and its data source. Confirm the two `ask` assumptions with the user. Change no files in this task.</description>
+  <requirements>
+    - Name the page file, the component that renders its rows, and where the rows come from (static data, fetch, or worker route).
+    - If no reports page exists, report that and stop task 2. Do not build a reports page to have something to export.
+  </requirements>
+  <verification>
+    - Run `git status --porcelain` and confirm it prints nothing.
+  </verification>
+  <risk_level>low</risk_level>
+</task>
+
+<task id="2" name="csv-export" depends-on="1">
+  <description>Add an "Export CSV" button to the reports page. The button serialises the report rows into CSV and downloads the file.</description>
+  <approach>
+    Commit before editing:
+    - Generate the CSV in the browser from the rows the page already holds, using a pure `toCsv(columns, rows)` function in its own module. Trigger the download with a Blob and an object URL.
+    - Do not add a worker endpoint. It would put a new public route next to `/mcp` for data the client already has. Revisit this only if task 1 finds that the full dataset is not loaded client-side and the user chose "full dataset".
+    - Do not add a new dependency. Serialising CSV takes under 30 lines.
+  </approach>
+  <acceptance_criteria>
+    - WHEN the user clicks "Export CSV", the page SHALL download `report-YYYY-MM-DD.csv` whose first line is the visible column labels in on-screen order.
+    - WHEN a cell contains a comma, a double quote or a newline, `toCsv` SHALL wrap the cell in double quotes and double any embedded quotes.
+    - WHEN a cell starts with `=`, `+`, `-`, `@`, tab or carriage return, `toCsv` SHALL prefix it with `'`.
+    - IF there are zero rows, THEN the download SHALL contain only the header row.
+    - The output SHALL start with the UTF-8 BOM and use CRLF line endings.
+  </acceptance_criteria>
+  <examples>
+    <example>
+      <input>columns [Name, Note]; row {Name: "Acme, Inc.", Note: 'Said "hi"'}</input>
+      <output>Name,Note\r\n"Acme, Inc.","Said ""hi"""\r\n</output>
+      <reasoning>Both cells contain a special character (a comma or a quote), so both are quoted. Embedded quotes are doubled, as RFC 4180 requires.</reasoning>
+    </example>
+    <example>
+      <input>row {Name: "=HYPERLINK(\"x\")", Note: null}</input>
+      <output>"'=HYPERLINK(""x"")",\r\n</output>
+      <reasoning>The leading `=` would run as a formula in a spreadsheet, so the cell gets a `'` prefix. The null value becomes an empty cell rather than the text "null".</reasoning>
+    </example>
+    <example>
+      <input>columns [Name, Note]; zero rows</input>
+      <output>Name,Note\r\n</output>
+      <reasoning>An empty report still exports a valid file, so the user can tell that the export ran.</reasoning>
+    </example>
+  </examples>
+  <file_references>
+    <read>The page and data source found in task 1, `site/package.json`</read>
+    <modify>The reports page component, a new CSV module next to it, a test file following the existing test layout, `CHANGELOG.md`</modify>
+    <do_not_touch>`skills/prompt-improver/`, `mcp/src/generated/`, `mcp/src/validate.ts`, `mcp/src/assemble.ts`</do_not_touch>
+  </file_references>
+  <verification>
+    - Run the unit tests for `toCsv` covering all three examples above, using the test command recorded in research. Confirm they pass.
+    - Run the `site/` typecheck and build scripts recorded in research. Confirm both exit 0.
+    - Run `bash tests/smoke-test.sh` and confirm it exits 0.
+    - Use Playwright (it is on PATH): click "Export CSV", then confirm the downloaded file's name matches `report-\d{4}-\d{2}-\d{2}\.csv` and that its header line matches the table headers.
+  </verification>
+  <out_of_scope>
+    - Excel or XLSX export, PDF export, and scheduled or emailed reports.
+    - Changing the report's columns, filters or data source.
+  </out_of_scope>
+  <risk_level>medium</risk_level>
+</task>
+
+<execution>
+  <strategy>Sequential. Task 2 depends on what task 1 finds and on the user's answers to the two questions.</strategy>
+  <constraints>
+    - Build the header from the same column definitions the table renders from, so the export cannot drift from what is on screen.
+    - Revoke the object URL after the download starts.
+    - Tests check correctness. Implement the general logic, and do not delete, skip or loosen existing assertions to get a pass. If a test is wrong, report it instead of changing it.
+  </constraints>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If no reports page exists in this repository, say so once and report what task 1 found. Do not invent a page or a dataset to export.
+  </escape>
+</execution>
+
+<check>
+  - Re-read every changed file and confirm there are no placeholders, empty handlers or type escapes.
+  - Run the `site/` typecheck, test and build commands recorded in research, then run `bash tests/smoke-test.sh`.
+  - Review the diff against the base. List only merge-blocking problems: the file, the line, why it is wrong, and how to show it fails.
+  - Report each acceptance criterion as done, partial or skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed: (include where you looked)
+</check>

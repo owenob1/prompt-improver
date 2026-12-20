@@ -1,0 +1,22 @@
+fast-path: jev L1 793ms, prior cache, L1b 832ms — triage=rough cell=docs.edit fit=true target=docs/CUSTOM-BACKENDS.md multi=0.0037 clarity=1.6099 risk=0.0513 complexity=1.0643
+fast-path: compiled docs.edit: 35/53 items, 18 dropped by guards or slots; gaps=1 valid=true warnings=5
+fast-path: tier B: compiled from docs.edit, an LLM writes only approach (augment) (1388ms so far)
+Gathered deterministic project context (4478 bytes).
+fast-path: tier B prompt is 20937 bytes; the LLM writes only the gap sections.
+Using backend: claude via host CLI (claude) (model: sonnet)
+Trying backend: claude (model: sonnet)
+fast-path: tier B merged the gap sections into the compiled spec.
+PASS: task blocks found (2)
+PASS: all tasks have verification (2/2)
+PASS: check block present
+WARN: no typecheck command found — add tsc/mypy/cargo check when the project is typed, or note N/A for script-only repos
+PASS: escape clause present
+PASS: done line present
+PASS: stops block present
+WARN: no <assumptions> block — list the gaps the request leaves open, each confirmed, default or ask
+WARN: spec runs tests but does not protect them — say tests may not be skipped, loosened or special-cased to get a pass
+PASS: check block re-reads changed files
+WARN: check block missing typecheck or explicit N/A verification
+WARN: UI-related task missing visual verification requirement
+
+VALIDATION: PASS (5 warning(s))

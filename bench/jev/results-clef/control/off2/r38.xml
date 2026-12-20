@@ -1,0 +1,4 @@
+HOST_BOUNCE:RATE_LIMITED
+tried: claude/opus 
+failure_kind: rate_limit
+raw_request: make `generate-prompt.sh` handle requests containing $(rm -rf /) literally and never execute them

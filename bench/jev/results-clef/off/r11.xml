@@ -1,0 +1,75 @@
+<context>
+  <project>Pure-Bash Agent Skill under skills/prompt-improver/ (no build step), plus mcp/ (TypeScript Cloudflare Worker) and site/ (Astro). Bash 3.2 (macOS) and Linux are both supported; CI runs both.</project>
+  <scope>Every reference to the shell function `normalize_model_id`. Per CLAUDE.md it lives in the model and backend resolution code (`skills/prompt-improver/scripts/lib/settings.sh`) and is called from `scripts/generate-prompt.sh`. Smoke groups [9]–[11] cover its alias table.</scope>
+  <conventions>
+    - Functions in lib/settings.sh that belong to the skill use the `pi_` prefix, for example `pi_is_safe_model_id`. This rename brings `normalize_model_id` into line with that.
+    - lib/settings.sh must never assign SCRIPT_DIR (smoke group [2/8]).
+    - Use POSIX grep classes only: `grep -w`, no `\b` or `\s`.
+  </conventions>
+</context>
+
+<done>`git grep -nw normalize_model_id -- ':!CHANGELOG.md'` prints nothing, `pi_normalize_model_id` is defined once and called at every former call site, and `bash tests/smoke-test.sh` exits 0.</done>
+
+<assumptions>
+  <assumption status="confirmed">Target name is `pi_normalize_model_id` (source: the request)</assumption>
+  <assumption status="default" category="scope">Only the exact identifier `normalize_model_id` is renamed. The internal fallback `_builtin_normalize_model_id`, and any camelCase port such as `normalizeModelId` in mcp/src, keep their names. Reason: those are different identifiers, and renaming them in the TypeScript port is a separate change.</assumption>
+  <assumption status="default" category="compatibility">No alias or shim is kept for the old name. Reason: it is an internal function of a sourced library, not a documented interface.</assumption>
+  <assumption status="default" category="scope">Past CHANGELOG.md entries are left unchanged, and no new entry is added. Reason: they are history, and the rename is not user-facing. Docs, bench/ and comments that name the function are updated.</assumption>
+</assumptions>
+
+<task id="1" name="rename-normalize-model-id">
+  <description>Rename the function and every whole-word reference to it in one mechanical pass.</description>
+  <requirements>
+    - First run `git grep -nw pi_normalize_model_id`. If it matches anything, the new name is already taken, so stop here (see the escape block).
+    - Run `git grep -nw normalize_model_id` and record the file list.
+    - Rewrite those files with a word-boundary substitution, excluding CHANGELOG.md:
+      `git grep -lw normalize_model_id -- ':!CHANGELOG.md' | xargs perl -pi -e 's/\bnormalize_model_id\b/pi_normalize_model_id/g'`
+    - Perl's `\b` treats `_` as a word character, so `_builtin_normalize_model_id` is left untouched.
+    - Update the mention in CLAUDE.md if that file refers to the public function.
+  </requirements>
+  <acceptance_criteria>
+    - WHEN `git grep -nw normalize_model_id -- ':!CHANGELOG.md'` runs, it SHALL print nothing and exit 1.
+    - The output of `git grep -n '^[[:space:]]*\(function \)\{0,1\}pi_normalize_model_id[[:space:]]*()'` SHALL contain exactly one line.
+    - WHEN `git grep -nw _builtin_normalize_model_id` runs, it SHALL list the same files and lines as before the change.
+  </acceptance_criteria>
+  <verification>
+    - `git grep -nw normalize_model_id -- ':!CHANGELOG.md'` prints no output.
+    - `git grep -nw pi_normalize_model_id` lists the definition and every former call site.
+    - `bash -n skills/prompt-improver/scripts/lib/settings.sh skills/prompt-improver/scripts/generate-prompt.sh` exits 0.
+    - `bash skills/prompt-improver/scripts/smoke-test.sh` exits 0.
+    - `bash tests/smoke-test.sh` exits 0.
+    - If any file under mcp/ changed: `cd mcp && npm ci && npm run typecheck && npm test` exits 0.
+  </verification>
+</task>
+
+<execution>
+  <constraints>
+    - Do not use a substring replace such as `s/normalize_model_id/.../`. It would turn `_builtin_normalize_model_id` into `_builtin_pi_normalize_model_id`, and it would double-prefix any existing `pi_` name.
+    - Do not edit files with `sed -i`; its flag syntax differs between GNU and BSD. Use the `perl -pi` command shown above.
+    - Tests check correctness. Do not delete, skip or loosen smoke assertions to get a pass. If an assertion names the old function, rename it the same way, and report it if it fails for any other reason.
+  </constraints>
+  <out-of-scope>
+    - Renaming other functions or the `_builtin_*` fallbacks.
+    - Behaviour changes to model normalisation.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If `pi_normalize_model_id` already exists, or the old name is part of a documented interface that external callers source, name that once and do not rename. Do not invent a merged function.
+  </escape>
+</execution>
+
+<check>
+  - Re-read every changed file at each renamed line and confirm the call sites and the definition match.
+  - Run `bash tests/smoke-test.sh`. If mcp/ changed, also run `cd mcp && npm run typecheck && npm test`.
+  - Review `git diff` for merge-blocking problems only: a missed call site, a double prefix, or a changed `_builtin_` name. For each one, give the file, the line, why it is wrong, and how to show it fails.
+  - Report status for the requirement: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

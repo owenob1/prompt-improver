@@ -1,0 +1,21 @@
+fast-path: jev L1 996ms, prior cache, L1b 937ms — triage=rough cell=refactor.rename-move fit=true target=skills/prompt-improver/scripts/lib/settings.sh multi=0.3184 clarity=1.5753 risk=0.7457 complexity=1.5337
+fast-path: compiled refactor.rename-move: 32/50 items, 20 dropped by guards or slots; gaps=1 valid=true warnings=3
+fast-path: tier B: compiled from refactor.rename-move, an LLM writes only approach (augment) (1470ms so far)
+Gathered deterministic project context (4478 bytes).
+fast-path: tier B prompt is 55631 bytes; the LLM writes only the gap sections.
+Using backend: claude via host CLI (claude) (model: sonnet)
+Trying backend: claude (model: sonnet)
+fast-path: tier B merged the gap sections into the compiled spec.
+PASS: task blocks found (1)
+PASS: all tasks have verification (1/1)
+PASS: check block present
+PASS: typecheck/static-analysis command found
+PASS: escape clause present
+PASS: done line present
+PASS: stops block present
+WARN: no <assumptions> block — list the gaps the request leaves open, each confirmed, default or ask
+WARN: spec runs tests but does not protect them — say tests may not be skipped, loosened or special-cased to get a pass
+PASS: check block re-reads changed files
+WARN: UI-related task missing visual verification requirement
+
+VALIDATION: PASS (3 warning(s))

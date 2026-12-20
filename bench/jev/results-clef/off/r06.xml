@@ -1,0 +1,116 @@
+<context>
+  <project>Pure-Bash Agent Skill (no build step, no package manager). Bash 3.2 (macOS) and Linux are both supported; CI runs on Ubuntu and macOS.</project>
+  <scope>skills/prompt-improver/scripts/gather-context.sh, plus a new case in skills/prompt-improver/scripts/smoke-test.sh and an entry in CHANGELOG.md.</scope>
+  <conventions>
+    - gather-context.sh is restricted to fixed-path probes and git metadata. It does no recursive `find`, glob search or index. Smoke group [14] fails if an explorer appears.
+    - mcp/scripts/pack.mjs reads the probe list from gather-context.sh. Any restructuring of the probe definitions has to keep that parse working.
+    - Use `printf '%s\n'` and never `echo "$var"`. Use `[[ "$VAR" == *"needle"* ]]` and not `echo | grep -q` under pipefail. Use POSIX classes only (no `\s`, `\b`, or BRE `\|`).
+    - Under Bash 3.2: no `mapfile`, no `${var,,}`, and use `${arr[@]+"${arr[@]}"}` for an array that may be empty under `set -u`.
+    - Smoke group [1/8] runs `bash -n` over every scripts/**/*.sh.
+  </conventions>
+  <current-behavior>`bash scripts/gather-context.sh .` prints the deterministic PROJECT CONTEXT block. Nothing shows which probes ran or what each one found.</current-behavior>
+  <desired-behavior>`bash scripts/gather-context.sh --verbose .` prints the same context block on stdout. On stderr it prints one line per probe that ran, with that probe's result.</desired-behavior>
+</context>
+
+<done>`gather-context.sh --verbose .` writes one stderr line per probe while its stdout stays byte-identical to a run without the flag, a smoke case asserts both, and `bash tests/smoke-test.sh` and the mcp tests exit 0.</done>
+
+<assumptions>
+  <assumption status="confirmed">The flag is named `--verbose` and lists the probes that ran (source: the request).</assumption>
+  <assumption status="confirmed">Context must stay reproducible for a given tree, and gather-context.sh uses fixed-path probes only (source: CLAUDE.md).</assumption>
+  <assumption status="default" category="output-format">Verbose lines go to stderr and stdout is unchanged. Reason: generate-prompt.sh and the assembler capture stdout as the context block, so the generator prompt has to stay identical.</assumption>
+  <assumption status="default" category="output-format">Line format is `probe: <name> <path-or-command> -> <found|missing|skipped>`, one line per probe, in execution order. Reason: the format is greppable and shows both which probes ran and what each found.</assumption>
+  <assumption status="default" category="scope">The flag is accepted before or after the path argument, and `-v` is not added. Reason: the existing call is `gather-context.sh .`, and `-v` could later clash with a version flag.</assumption>
+  <assumption status="default" category="scope">generate-prompt.sh does not forward the flag and no PROMPT_IMPROVER_* env var is added. Reason: the request names only gather-context.sh.</assumption>
+  <assumption status="default" category="failure-handling">An unknown flag starting with `-` prints a usage line to stderr and exits 1. Reason: this matches the "bad usage" meaning of exit 1 used elsewhere in the skill.</assumption>
+</assumptions>
+
+<task id="1" name="add-verbose-flag">
+  <description>Parse `--verbose` in gather-context.sh and log each probe and its result to stderr.</description>
+  <approach>
+    Commit before editing:
+    - Add one helper, for example `_gc_log`, that is a no-op unless verbose is on and otherwise does `printf 'probe: %s\n' "$*" >&2`. Call it from inside each existing probe, or from the shared probe helper if one exists.
+    - Rejected: a second "dry list" pass over the probe table. It could drift from the probes that actually ran, and it risks breaking the probe-list parse in mcp/scripts/pack.mjs.
+  </approach>
+  <requirements>
+    - Read gather-context.sh and mcp/scripts/pack.mjs before editing. Keep the probe-list shape that pack.mjs parses unchanged.
+    - Parse arguments with a `while`/`case` loop. `--verbose` can appear anywhere, and the first non-flag argument is the path, which still defaults to the current behaviour.
+    - Every probe that runs, including file probes, tool-on-PATH probes, git metadata and command detection, emits exactly one line. A probe skipped by a condition emits `-> skipped`.
+    - Do not add new probes, `find`, globbing or `ls -R`.
+  </requirements>
+  <acceptance_criteria>
+    - WHEN run as `gather-context.sh --verbose .`, the script SHALL write the same stdout bytes as `gather-context.sh .` on the same tree.
+    - WHEN run with `--verbose`, the script SHALL write at least one stderr line matching `^probe: ` that names CLAUDE.md, with result `found` in this repo.
+    - WHEN run without `--verbose`, the script SHALL write no `probe: ` lines to stderr.
+    - IF given an unknown option such as `--bogus`, THEN the script SHALL print a usage line to stderr and exit 1.
+    - WHEN given `. --verbose` (flag after the path), the script SHALL behave the same as `--verbose .`.
+  </acceptance_criteria>
+  <examples>
+    <example>
+      <input>bash scripts/gather-context.sh --verbose . 2>err.txt >out.txt</input>
+      <output>out.txt matches the output of a run without the flag. err.txt contains lines such as `probe: agent-instructions CLAUDE.md -> found` and `probe: tool node -> found`.</output>
+      <reasoning>stdout is consumed as the context block, so only stderr may change.</reasoning>
+    </example>
+    <example>
+      <input>bash scripts/gather-context.sh /tmp/empty-dir --verbose</input>
+      <output>Lines such as `probe: agent-instructions CLAUDE.md -> missing`. Git probes show `skipped` when the directory is not a repository.</output>
+      <reasoning>A probe that ran and found nothing is still listed. That is what the flag is for.</reasoning>
+    </example>
+  </examples>
+  <verification>
+    - `cd skills/prompt-improver && bash -n scripts/gather-context.sh` exits 0
+    - `diff <(bash scripts/gather-context.sh . 2>/dev/null) <(bash scripts/gather-context.sh --verbose . 2>/dev/null)` prints nothing
+    - `bash scripts/gather-context.sh --verbose . 2>&1 >/dev/null | grep -c '^probe: '` is greater than 0
+    - `bash scripts/gather-context.sh . 2>&1 >/dev/null | grep -c '^probe: '` prints 0
+    - `bash scripts/gather-context.sh --bogus .; echo $?` prints 1
+  </verification>
+</task>
+
+<task id="2" name="smoke-and-changelog" depends-on="1">
+  <description>Cover the flag in the skill smoke test, confirm the MCP pack still builds, and record the change.</description>
+  <requirements>
+    - Add assertions to the smoke group that already exercises gather-context.sh, or to group [14] next to its no-explorer check. Assert identical stdout, `probe: ` lines on stderr with the flag, none without it, and exit 1 on an unknown flag.
+    - Capture output into variables and match with `[[ ... == *"probe: "* ]]`, not `| grep -q`.
+    - Add a CHANGELOG.md entry under the unreleased section.
+  </requirements>
+  <verification>
+    - `bash skills/prompt-improver/scripts/smoke-test.sh` exits 0
+    - `bash tests/smoke-test.sh` exits 0
+    - `cd mcp && npm ci && npm run typecheck && npm test` exits 0
+    - `grep -n -- '--verbose' CHANGELOG.md` shows the new entry
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: task 1, then task 2.</strategy>
+  <constraints>
+    - Keep stdout byte-identical, because it is the generator's context block and must stay reproducible.
+    - Keep the change within Bash 3.2 and BSD grep, because CI runs on macOS.
+    - Tests check correctness. Implement the general logic, and do not delete, skip or loosen existing assertions to get a pass, especially in group [14]. If a test is wrong, report it instead of changing it.
+  </constraints>
+  <out-of-scope>
+    - New probes, or changes to probe order or content
+    - Forwarding the flag from generate-prompt.sh, and any env-var override
+    - Changes to mcp/src beyond what a broken pack parse would force
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If pack.mjs's probe-list parse cannot survive adding log calls, name that once. Keep the probe list unchanged and put the logging in the probe helper. Do not fork the probe list.
+  </escape>
+</execution>
+
+<check>
+  - Re-read every changed file: gather-context.sh, smoke-test.sh and CHANGELOG.md. Confirm there are no placeholders, no `echo "$var"`, no `\s` or `\b`, and no new search commands.
+  - Run `bash tests/smoke-test.sh`
+  - Run `cd mcp && npm run typecheck && npm test`
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails.
+  - Report status for each acceptance criterion: done / partial / skipped
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

@@ -1,0 +1,95 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill under skills/prompt-improver/, plus mcp/ (TypeScript Cloudflare Worker serving the skill over MCP) and site/ (Astro + shadcn/ui info page served at /). Bench harness under bench/ and bench/jev/.</project>
+  <scope>Unknown. The raw request is "make it better" with no conversation context. A fast classifier guessed bench/jev/authoring/author.sh (the compile-time LLM that writes one unreviewed library cell per taxonomy node, checked by validate-cell.sh), with low confidence (clarity 0.2/2). Other candidates it named: bench/jev/authoring/prompt.md, site/src/pages/index.astro, site/src/lib/site.ts, site/src/styles/global.css, site/src/components/EndpointField.astro, site/src/components/ui/button.tsx, skills/prompt-improver/SKILL.md.</scope>
+  <conventions>
+    - CLAUDE.md and AGENTS.md are the agent instruction files; read both first.
+    - Bash 3.2 compatible: no mapfile, no ${var,,}, guard empty arrays under set -u with ${arr[@]+"${arr[@]}"}.
+    - Use printf '%s\n' and grep … &lt;&lt;&lt;"$VAR", never echo "$user_text" or echo "$VAR" | grep; POSIX classes only.
+    - jq is optional: any table change in lib/settings.sh needs both the runtime-defaults.json entry and the Bash fallback.
+    - mcp/src/validate.ts and mcp/src/assemble.ts are line-for-line ports of validate-prompt.sh and assemble-generation-prompt.sh; change pairs together.
+    - SKILL.md and references/ are the product the generator reads; changes there follow references/prompting-principles.md.
+    - User-facing changes get a CHANGELOG.md entry.
+  </conventions>
+</context>
+
+<done>The user has a short written proposal naming one target and three to five concrete, ranked improvements with the check that proves each one, and no repository file has been changed.</done>
+
+<assumptions>
+  <assumption status="confirmed">Output mode is plan: propose, do not edit (source: the request's mode).</assumption>
+  <assumption status="ask" category="scope">Which part should get better? Likely: bench/jev/authoring/author.sh (the classifier's top guess), or the site/ info page, or the skill's SKILL.md and references.</assumption>
+  <assumption status="ask" category="terminology">What does "better" mean here? Likely: more reliable output (fewer cells failing validate-cell.sh, fewer failed generations), or clearer for users (docs, the site page), or faster.</assumption>
+  <assumption status="default" category="scope">If the user names a target but not a goal, rank improvements by correctness first, then robustness on Bash 3.2 and no-jq PATHs, then clarity. Reason: the smoke suite and CI already gate on those.</assumption>
+  <assumption status="default" category="scope">No behaviour change to generate-prompt.sh exit codes 0–4 or the HOST_BOUNCE output. Reason: SKILL.md and callers branch on them.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase, in tiers, stopping once the target is known:
+  - Read CLAUDE.md and AGENTS.md.
+  - Read the target file chosen by the user in full, plus the files it sources or calls (for author.sh: bench/jev/authoring/prompt.md, validate-cell.sh, the library SCHEMA.md).
+  - Run `git log --oneline -15 -- &lt;target&gt;` to see recent intent and churn.
+  No web lookup is needed unless the chosen target depends on an external CLI or package version.
+</research>
+
+<task id="1" name="improvement-proposal">
+  <description>Once the target and goal are known, read it and write a ranked improvement proposal. Do not edit any file.</description>
+  <requirements>
+    - Name the target file(s) and the goal in one line each.
+    - List 3–5 improvements, ranked by impact. Each gives: file:line, the current behaviour, the proposed change as a delta, why it is better, and the command that would prove it (for example a smoke group or a direct script run).
+    - Flag any improvement that would touch a mirrored pair (validate-prompt.sh ↔ mcp/src/validate.ts, assembler ↔ mcp/src/assemble.ts, runtime-defaults.json ↔ Bash fallback) and name both sides.
+    - Mark each item's risk: low / medium / high.
+  </requirements>
+  <examples>
+    <example>
+      <input>Target author.sh, goal reliability; the script writes a cell even when the model returns non-JSON.</input>
+      <output>#1 (high impact, low risk): bench/jev/authoring/author.sh:NN — validate model output as JSON before writing to AUTHOR_OUT; on failure exit non-zero and leave no file. Proof: run with a stub model that prints prose and confirm no cell file exists and exit ≠ 0.</output>
+      <reasoning>A concrete defect with an observable failure and a deterministic check ranks above style changes.</reasoning>
+    </example>
+    <example>
+      <input>Target author.sh, goal reliability; a variable is named tersely.</input>
+      <output>Not listed, or listed last as low impact.</output>
+      <reasoning>A rename does not serve the stated goal; it would dilute the proposal.</reasoning>
+    </example>
+    <example>
+      <input>Target site/src/pages/index.astro, goal clarity; copy is vague.</input>
+      <output>Proposed rewrite of the specific heading and paragraph, with a 375px and 1280px screenshot check.</output>
+      <reasoning>UI changes need a visual verification step, not only a build.</reasoning>
+    </example>
+  </examples>
+  <verification>
+    - `git status --porcelain` prints nothing (no files changed).
+    - Every proposed item cites an existing path: `test -e &lt;path&gt;` succeeds for each.
+    - Every proposed proof command is one of: `bash tests/smoke-test.sh`, `bash skills/prompt-improver/scripts/smoke-test.sh`, `cd mcp &amp;&amp; npm run typecheck &amp;&amp; npm test`, or a direct script run documented in CLAUDE.md.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: get the two answers, read the target, write the proposal.</strategy>
+  <constraints>
+    - Do not pick a target on the classifier's guess alone; it scored the request 0.2/2 for clarity.
+    - Propose deltas to existing code, not rewrites; the smoke suite encodes many invariants (groups [2/8], [14], [19]–[26]) that a rewrite would break.
+    - Any later implementation must keep tests as correctness checks: do not delete, skip or loosen existing assertions; report a wrong test instead.
+  </constraints>
+  <out-of-scope>
+    - Editing files, committing, or opening a PR.
+    - Turning on fast_path.mode or serving unreviewed library cells.
+  </out-of-scope>
+  <stops>
+    - Ask the two open questions above in one message before reading files; that is the only planned pause.
+    - After the answers, keep going without further check-ins. Do not end the turn by asking whether to continue.
+    - Stop before deleting data, force-pushing, or writing outside this repository.
+  </stops>
+  <escape>
+    If the user's chosen goal conflicts with a project rule (for example "faster" by removing the jq fallback), name the conflict once in the proposal and continue with the improvements that do not conflict. Do not invent a workaround.
+  </escape>
+</execution>
+
+<check>
+  - Confirm no files were changed: `git status --porcelain` is empty.
+  - Re-read the proposal against task 1's requirements: each item has file:line, delta, reason, proof command, risk.
+  - Report status for each requirement: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed: none
+    Found:
+    Unconfirmed: (include which files were read)
+</check>

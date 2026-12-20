@@ -1,0 +1,17 @@
+fast-path: jev L1 1499ms, prior cache, L1b 1467ms — triage=rough cell=perf.script fit=true target=skills/prompt-improver/scripts/assemble-generation-prompt.sh multi=0.0046 clarity=1.5496 risk=0.3843 complexity=1.5385
+fast-path: compiled perf.script: 36/52 items, 16 dropped by guards or slots; gaps=0 valid=true warnings=4
+fast-path: tier A: compiled from perf.script in 2007ms (L0 150ms, Jev 1598ms)
+PASS: task blocks found (2)
+PASS: all tasks have verification (2/2)
+PASS: check block present
+PASS: typecheck/static-analysis command found
+PASS: escape clause present
+PASS: done line present
+PASS: stops block present
+WARN: no <assumptions> block — list the gaps the request leaves open, each confirmed, default or ask
+WARN: spec runs tests but does not protect them — say tests may not be skipped, loosened or special-cased to get a pass
+PASS: check block re-reads changed files
+WARN: prompt exceeds 120 lines (126) without phasing
+WARN: UI-related task missing visual verification requirement
+
+VALIDATION: PASS (4 warning(s))

@@ -1,0 +1,31 @@
+id   expected                 fit?  chosen                   p     fit   tier  dropped (guard) · gaps
+c01  cli-flag.output-format   fit   cli-flag.output-format   0.87  yes   B     f_flag_present×1 g_json×2 g_other_output_options×1 g_plain×2 g_positional×1 g_required_args×2 g_stdin×1 g_structured×2 g_value_flag×1 · gaps: approach(augment)
+c02  cli-flag.output-format   fit   cli-flag.output-format   0.93  yes   B     f_flag_absent×1 g_csv×2 g_other_output_options×1 g_plain×2 g_positional×1 g_required_args×1 g_stdin×1 g_structured×2 g_value_flag×2 · gaps: approach(augment)
+c03  cli-flag.output-format   fit   cli-flag.output-format   0.87  yes   A     f_flag_present×1 g_consumed×1 g_csv×2 g_json×2 g_other_output_options×1 g_plain×2 g_positional×1 g_required_args×2 g_stdin×2 g_structured×8 g_value_flag×2
+c04  cli-flag.diagnostic      fit   cli-flag.diagnostic      0.97  yes   A     f_flag_present×1 g_attempts×4 g_lookup×1 g_positional×1 g_required_args×4 g_sites×4 g_stdin×1 g_user_data×1
+c05  cli-flag.diagnostic      fit   cli-flag.diagnostic      0.95  yes   A     f_flag_present×1 g_attempts×4 g_positional×1 g_required_args×4 g_stdin×3 g_user_data×1
+c06  config.env-var           fit   config.env-var           0.96  yes   A     f_var_present×1 g_bool×1 g_env_existing×2 g_has_help×1 g_overrides×3 g_sensitive×3 g_service×2
+c07  config.env-var           fit   config.env-var           0.96  yes   B     f_var_absent×1 f_var_present×1 g_bool×1 g_empty×1 g_env_existing×2 g_has_help×1 g_overrides×3 g_sensitive×3 g_service×2 · gaps: verification(fill)
+c08  config.env-var           miss  none                     0.62  no    C     
+c09  docs.edit                fit   docs.edit                0.97  yes   A     f_subject_absent×1 f_subject_present×1 f_wrong_present×2 g_code_examples×1 g_link×5 g_reorg×5 g_replace_text×2 g_subject_literal×2 g_typo×1
+c10  docs.edit                fit   docs.edit                0.87  yes   A     f_subject_absent×1 f_subject_present×1 f_wrong_present×2 g_clarify×1 g_code_examples×1 g_document_feature×5 g_factual_content×4 g_reorg×5 g_replace_text×2 g_typo×1
+c11  docs.edit                fit   docs.edit                0.92  yes   B     f_subject_present×1 f_wrong_present×2 g_clarify×1 g_code_examples×1 g_link×5 g_reorg×5 g_replace_text×2 g_typo×1 · gaps: approach(augment)
+c12  docs.edit                miss  docs.edit                0.58  no    C     
+c13  ci.workflow              fit   ci.workflow              0.96  yes   A     f_subject_absent×1 f_subject_present×1 g_bump×11 g_contributor×1 g_fix_findings×1 g_job_names×1 g_new_check×4 g_schedule×1 g_secrets×2 g_step×3 g_trigger×4
+c14  ci.workflow              fit   ci.workflow              0.91  yes   C     f_subject_absent×1 f_subject_present×1 g_bump×11 g_contributor×1 g_fix_findings×1 g_job_names×1 g_new_check×4 g_schedule×1 g_secrets×2 g_trigger×4
+c15  ci.workflow              fit   ci.workflow              0.97  yes   A     f_subject_absent×1 f_subject_present×1 g_bump×11 g_contributor×1 g_fix_findings×1 g_job_names×1 g_new_check×4 g_schedule×1 g_secrets×2 g_step×3
+c16  ci.workflow              miss  none                     0.45  no    C     
+c17  bugfix.script            fit   bugfix.script            0.93  yes   A     f_error_present×1 g_bad_input×1 g_cli×1 g_crash×1 g_env×1 g_regressed×1
+c18  bugfix.script            fit   bugfix.script            0.91  yes   C     f_error_absent×1 f_error_present×1 g_bad_input×3 g_cli×1 g_crash×1 g_desired_stated×1 g_env×1 g_error_message×1 g_regressed×1 · gaps: approach(augment)
+c19  bugfix.script            fit   bugfix.script            0.93  yes   C     f_error_absent×1 g_bad_input×3 g_cli×1 g_crash×1 g_desired_stated×1 g_env×1 g_error_message×1 g_regressed×1 · gaps: approach(augment)
+c20  bugfix.script            miss  ci.workflow              0.44  no    C     
+c21  tests.add                fit   tests.add                0.97  yes   A     g_existing×2 g_external×2 g_fallback×4 g_network×1
+c22  tests.add                fit   tests.add                0.86  yes   A     g_edge×3 g_existing×2 g_external×2 g_fallback×4 g_network×1
+c23  tests.add                miss  bugfix.script            0.43  no    C     
+c24  perf.script              fit   perf.script              0.94  yes   C     g_external×2 g_measured×1 g_memory×2 g_nondet×1 g_numeric×3 g_query×2 g_required_args×1 g_stdin×1 · gaps: approach(augment)
+c25  perf.script              fit   perf.script              0.91  yes   C     g_memory×2 g_nondet×1 g_numeric×3 g_query×2 g_required_args×1 g_stdin×1 · gaps: approach(augment)
+c26  perf.script              miss  cli-flag.output-format   0.92  no    C     
+c27  refactor.rename-move     fit   refactor.rename-move     0.96  yes   A     f_old_absent×1 f_old_present×1 g_file_move×4 g_keep_old×4 g_moves_code×2 g_split×7
+c28  refactor.rename-move     fit   refactor.rename-move     0.97  yes   C     f_old_absent×1 f_old_present×1 g_file_move×1 g_keep_old×4 g_split×2 g_symbol×3 · requires: slot:old
+c29  refactor.rename-move     fit   refactor.rename-move     0.74  yes   A     f_old_absent×1 f_old_present×1 g_file_move×4 g_keep_old×4 g_moves_code×2 g_split×7
+c30  refactor.rename-move     miss  refactor.rename-move     0.36  no    C     

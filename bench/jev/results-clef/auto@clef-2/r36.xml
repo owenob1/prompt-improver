@@ -1,0 +1,117 @@
+<context>
+  <project>Skill de Agent en Bash puro (sin build, sin gestor de paquetes). Bash 3.2 (macOS) y Linux soportados; jq es opcional. CI ejecuta `bash tests/smoke-test.sh` en Ubuntu y macOS.</project>
+  <scope>Carga de settings en `skills/prompt-improver/scripts/lib/settings.sh` (`load_settings` y su fallback sin jq). Pruebas en `skills/prompt-improver/scripts/smoke-test.sh`. Entrada en `CHANGELOG.md`.</scope>
+  <conventions>
+    - Cuatro capas de settings, la última gana: `config/runtime-defaults.json` → `config/settings.default.json` → `~/.config/prompt-improver/settings.json` → `.prompt-improver/settings.json`. Después se aplican los overrides `PROMPT_IMPROVER_*`.
+    - `lib/settings.sh` nunca asigna `SCRIPT_DIR`; usa nombres `_PI_*` para sus propias rutas (el grupo smoke `[2/8]` lo comprueba).
+    - Cada lectura con jq tiene un fallback en Bash para cuando jq no está.
+    - El `//` de jq trata `false` como ausente; los booleanos de `generation` usan `if .key == null`. No cambiar eso.
+    - Nada de `echo "$VAR" | grep`. Usar `grep … <<<"$VAR"` o `[[ "$VAR" == *needle* ]]`, y `printf '%s\n'`. Solo clases POSIX (`[[:space:]]`), sin `\s`, `\b` ni `\|`.
+    - Bash 3.2: nada de `mapfile` ni `${var,,}`, y nada de `${arr[@]}` sobre un array posiblemente vacío con `set -u`.
+    - No pasar cadenas grandes por tubería a un `grep -q` que sale antes de tiempo con `pipefail`, porque SIGPIPE rompe CI.
+  </conventions>
+  <current-behavior>Cuando un archivo de settings existe pero está vacío, aparece un error. La petición no incluye el mensaje literal, así que hay que reproducirlo primero.</current-behavior>
+  <desired-behavior>Un archivo de settings vacío se comporta igual que un archivo ausente. Se aplican las capas restantes y los defaults, sin error y sin salida en stderr.</desired-behavior>
+</context>
+
+<done>Con `~/.config/prompt-improver/settings.json` o `.prompt-improver/settings.json` vacío (0 bytes o solo espacios), con jq y sin jq, `load_settings` termina con código 0 y produce los mismos valores que sin ese archivo; un nuevo grupo smoke lo cubre, y `bash tests/smoke-test.sh` termina con código 0.</done>
+
+<assumptions>
+  <assumption status="confirmed">El fallo ocurre cuando el archivo de configuración está vacío (fuente: la petición).</assumption>
+  <assumption status="default" category="scope">"El archivo de configuración" significa las dos capas que edita el usuario: `~/.config/prompt-improver/settings.json` y `.prompt-improver/settings.json`. Los archivos que se distribuyen en `config/` no se tocan. Motivo: son las únicas capas que un usuario puede dejar vacías.</assumption>
+  <assumption status="default" category="terminology">"Vacío" incluye 0 bytes y archivos que solo contienen espacios o saltos de línea. Un `{}` ya es JSON válido y debe seguir funcionando. Motivo: un editor puede guardar un archivo vacío con un salto de línea final.</assumption>
+  <assumption status="default" category="failure-handling">Un archivo vacío se ignora en silencio, sin aviso en stderr. Un JSON no vacío pero inválido conserva el comportamiento actual. Motivo: un archivo vacío no expresa ninguna intención. JSON roto es otro bug, con otra decisión.</assumption>
+</assumptions>
+
+<task id="1" name="reproduce-empty-settings-error">
+  <description>Reproducir el error en un HOME y un proyecto temporales, y registrar el mensaje literal y la línea que lo produce, con jq y sin jq.</description>
+  <requirements>
+    - Usar `HOME="$(mktemp -d)"` y un directorio de proyecto temporal. No crear, vaciar ni modificar el `~/.config/prompt-improver/settings.json` real.
+    - Probar tres casos: archivo de 0 bytes, archivo con solo `"\n"`, y archivo con `{}` (control).
+    - Repetir cada caso con un `PATH` sin jq, con el mismo método que usan los grupos smoke `[19]`–`[24]` (`env -i` y un `PATH` construido a mano).
+  </requirements>
+  <verification>
+    - Ejecutar `bash skills/prompt-improver/scripts/assemble-generation-prompt.sh "x"` con el HOME temporal y un settings.json vacío. Registrar el código de salida y el stderr literal.
+    - Registrar la función y la línea de `lib/settings.sh` que falla, y si el fallo ocurre en la ruta con jq, en la ruta sin jq o en ambas.
+  </verification>
+</task>
+
+<task id="2" name="treat-empty-settings-as-absent" depends-on="1">
+  <description>Hacer que `load_settings` trate como ausente un archivo de settings vacío o que solo contiene espacios, en la ruta con jq y en el fallback sin jq.</description>
+  <approach>
+    Decidir antes de editar:
+    - Comprobar el contenido en un único punto, el lugar donde `load_settings` decide si una capa existe. Un archivo sin ningún carácter que no sea espacio cuenta como ausente.
+    - Hacer la comprobación con un builtin de Bash o con `grep -q '[^[:space:]]' "$file"` leyendo el archivo directamente, sin tubería.
+    - Se descarta añadir `// {}` u otro parche en cada expresión jq: deja intacto el fallback sin jq y reparte la corrección por muchas lecturas.
+  </approach>
+  <acceptance_criteria>
+    - WHEN `.prompt-improver/settings.json` has 0 bytes, `load_settings` SHALL return exit code 0 and print nothing to stderr.
+    - WHEN `~/.config/prompt-improver/settings.json` contains only whitespace, `load_settings` SHALL return the same resolved values for backend, the `generation` booleans and `fast_path.mode` as when that file is absent.
+    - WHILE jq is not on `PATH`, `load_settings` SHALL return exit code 0 with an empty settings file present.
+    - WHEN a settings file contains `{}`, `load_settings` SHALL keep its current behaviour, which is exit code 0 with default values.
+    - IF a settings file contains non-empty invalid JSON, THEN `load_settings` SHALL produce the same exit code and stderr as before this change.
+  </acceptance_criteria>
+  <file_references>
+    <read>skills/prompt-improver/scripts/lib/settings.sh, CLAUDE.md</read>
+    <modify>skills/prompt-improver/scripts/lib/settings.sh</modify>
+    <do_not_touch>skills/prompt-improver/config/runtime-defaults.json, skills/prompt-improver/config/settings.default.json, mcp/</do_not_touch>
+  </file_references>
+  <risk_level>medium</risk_level>
+  <verification>
+    - `bash -n skills/prompt-improver/scripts/lib/settings.sh` exits 0
+    - Re-run the three task 1 cases, with jq and without jq. Every case exits 0, and the 0-byte and whitespace-only cases print nothing to stderr.
+    - `grep -n 'SCRIPT_DIR=' skills/prompt-improver/scripts/lib/settings.sh` returns no assignment
+  </verification>
+</task>
+
+<task id="3" name="smoke-group-and-changelog" depends-on="2">
+  <description>Añadir un grupo smoke que fije este comportamiento y documentar la corrección.</description>
+  <requirements>
+    - Añadir un grupo nuevo en `skills/prompt-improver/scripts/smoke-test.sh`. Debe cubrir: el archivo de proyecto de 0 bytes, el archivo de usuario con solo espacios, y la ruta sin jq. Debe usar un HOME temporal y `env -i`, igual que los grupos existentes.
+    - Las comprobaciones de salida deben usar `[[ "$out" == *needle* ]]`, no `grep -q` en tubería.
+    - Actualizar el número de grupos donde aparezca en el propio script.
+    - Añadir una línea en `CHANGELOG.md`: un archivo de settings vacío ya no provoca error y se trata como ausente.
+  </requirements>
+  <verification>
+    - `bash skills/prompt-improver/scripts/smoke-test.sh` exits 0 and the new group reports success
+    - Temporarily revert the `lib/settings.sh` change with `git stash push skills/prompt-improver/scripts/lib/settings.sh` and confirm the new group fails. Then run `git stash pop` to restore it.
+    - `bash tests/smoke-test.sh` exits 0
+  </verification>
+</task>
+
+<execution>
+  <strategy>Secuencial: 1 → 2 → 3. El error literal de la tarea 1 confirma dónde aplicar la corrección.</strategy>
+  <constraints>
+    - Los tests comprueban corrección: implementar la lógica general y no borrar, saltar ni relajar aserciones existentes. Si un test existente está mal, reportarlo en lugar de cambiarlo.
+    - No tocar el settings.json real del usuario. Toda reproducción usa un HOME temporal.
+    - Mantener el orden de las capas y los overrides `PROMPT_IMPROVER_*` sin cambios.
+    - No cambiar las comprobaciones `if .key == null` de los booleanos de `generation`.
+    - Si la corrección cambia una tabla o un default, cambiar también su fallback en Bash. Lo esperado es que no haga falta.
+  </constraints>
+  <out-of-scope>
+    - El manejo de JSON inválido no vacío.
+    - `mcp/`, ya que el servidor no lee estos archivos de settings.
+    - Refactorizar `load_settings` más allá de la comprobación de archivo vacío.
+  </out-of-scope>
+  <stops>
+    - Si un paso no necesita información del usuario, seguir. El estado va en el mismo mensaje que la siguiente acción.
+    - Parar solo si hay un bloqueo que necesita al usuario, o antes de borrar datos, hacer force-push o escribir fuera de este repositorio.
+    - No terminar el turno preguntando si continuar.
+  </stops>
+  <escape>
+    Si la reproducción muestra que el error no viene de `lib/settings.sh` (por ejemplo, de otro archivo de configuración), nombrarlo una vez con el mensaje literal, aplicar la corrección en el punto real con las mismas reglas de este spec, y continuar. No inventar una solución alternativa.
+  </escape>
+</execution>
+
+<check>
+  - Re-read every changed file (`lib/settings.sh`, `smoke-test.sh`, `CHANGELOG.md`) and confirm there are no placeholders or empty branches, and no `echo "$VAR" | grep`, `\s`, `mapfile` or `${var,,}`.
+  - There is no typecheck for Bash: syntax is checked by smoke group `[1/8]`.
+  - Run `bash skills/prompt-improver/scripts/smoke-test.sh` and `bash tests/smoke-test.sh`.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails. Fix them and re-run the commands.
+  - Report the status of each acceptance criterion: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found: (include the literal error from task 1)
+    Unconfirmed: (include where you looked)
+</check>

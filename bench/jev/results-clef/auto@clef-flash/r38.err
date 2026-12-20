@@ -1,0 +1,17 @@
+fast-path: jev L1 1357ms, prior cache, L1b 1042ms — triage=rough cell=bugfix.script fit=? target=skills/prompt-improver/scripts/generate-prompt.sh multi=0.025 clarity=1.6172 risk=0.8117 complexity=0.9921
+fast-path: tier C: cell bugfix.script did not fit; LLM (high tier) with Jev grounding (1653ms)
+Gathered deterministic project context (4478 bytes).
+Using backend: claude via host CLI (claude) (model: opus)
+Trying backend: claude (model: opus)
+PASS: task blocks found (3)
+PASS: all tasks have verification (3/3)
+PASS: check block present
+WARN: no typecheck command found — add tsc/mypy/cargo check when the project is typed, or note N/A for script-only repos
+PASS: escape clause present
+PASS: done line present
+PASS: stops block present
+PASS: assumptions block present
+PASS: check block re-reads changed files
+WARN: check block missing typecheck or explicit N/A verification
+
+VALIDATION: PASS (2 warning(s))

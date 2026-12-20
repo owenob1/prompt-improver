@@ -1,0 +1,100 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill under skills/prompt-improver/, plus mcp/ (TypeScript Cloudflare Worker serving the skill over MCP) and site/ (Astro + shadcn/ui info page served by that Worker at /). The deterministic context lists no date picker component and no file path for one.</project>
+  <scope>The date picker component and whatever code turns its selected value into a date string or Date object. Location unknown: probably under site/ or mcp/, to be found in research.</scope>
+  <conventions>
+    - CLAUDE.md: update CHANGELOG.md for user-facing changes. mcp/ checks are `cd mcp && npm ci && npm run typecheck && npm test`. The full suite is `bash tests/smoke-test.sh`.
+    - Do not add new dependencies to fix this defect.
+  </conventions>
+  <current-behavior>Users in Australia see yesterday's date in the date picker. The request does not say whether this is the default "today" value, a selected date that shifts back one day after selection or save, or both.</current-behavior>
+  <desired-behavior>The picker shows and emits the user's local calendar date in every time zone. Inputs that work correctly today, such as users at UTC or in the Americas, produce the same output as before.</desired-behavior>
+</context>
+
+<done>With the browser or process time zone set to Australia/Sydney and Australia/Perth, the picker shows and emits today's local date. UTC and America/Los_Angeles output is unchanged. A regression test covers this, the project checks pass, and CHANGELOG.md has a Fixed entry.</done>
+
+<assumptions>
+  <assumption status="confirmed">Users in Australia see the previous day's date (source: the request).</assumption>
+  <assumption status="default" category="scope">"Australia" means every zone ahead of UTC. Test Australia/Sydney (UTC+10/+11), Australia/Perth (UTC+8) and Australia/Adelaide (UTC+9:30). Reason: one positive-offset fix should cover them all, and half-hour offsets catch arithmetic shortcuts.</assumption>
+  <assumption status="default" category="terminology">A picked date is a calendar date (YYYY-MM-DD, no time of day), interpreted in the user's local zone. Reason: a date picker selects a day, not an instant. If the stored or API value turns out to be a timestamp other code depends on, report that before changing it.</assumption>
+  <assumption status="ask" category="scope">Which app or page has the date picker? The deterministic context shows none in site/ or mcp/. Likely: a component in site/, or a different repository.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase, in this order, and stop once the files are known:
+  - Read CLAUDE.md and AGENTS.md.
+  - One batch of searches, scoped to site/ and mcp/src/: `rg -n -i "datepicker|date-picker|<Calendar|type=\"date\"" site mcp/src`, then `rg -n "toISOString|toJSON\(\)|new Date\(|parseISO|Date\.UTC|getUTC" ` on the files that turn up.
+  - Read site/package.json and mcp/package.json for the exact typecheck, test and build scripts.
+  - Record the component path, the value-conversion lines, and the commands before task 1 starts.
+</research>
+
+<task id="1" name="reproduce-and-locate-root-cause">
+  <description>Reproduce the off-by-one date under an Australian time zone and name the first line that produces the wrong date.</description>
+  <requirements>
+    - Reproduce with the smallest invocation available. For a pure function, `TZ=Australia/Sydney node -e '...'`. For the rendered picker, use Playwright with `timezoneId: 'Australia/Sydney'`. Record the actual date shown or emitted next to the expected one.
+    - Run the same reproduction under `TZ=UTC` to confirm it works there.
+    - State the root cause in one sentence before editing. A likely candidate is a local-midnight Date turned into a string with `toISOString()` or another UTC getter, which in UTC+10 yields the previous day. Confirm it from the code rather than assuming.
+  </requirements>
+  <verification>
+    - The recorded reproduction shows yesterday's date under TZ=Australia/Sydney and the correct date under TZ=UTC.
+    - The root-cause sentence names a file and line number.
+  </verification>
+</task>
+
+<task id="2" name="fix-local-calendar-date" depends-on="1">
+  <description>Fix the root-cause line so the picker works in local calendar dates, and add a regression test.</description>
+  <approach>
+    Commit before editing:
+    - Format and parse calendar dates from local components (getFullYear, getMonth, getDate, or a YYYY-MM-DD split into numbers), not UTC getters or `toISOString()`.
+    - Rejected: hard-coding an Australian offset, or forcing the whole app to UTC. Both break other zones or move the bug.
+  </approach>
+  <acceptance_criteria>
+    - WHEN the time zone is Australia/Sydney, Australia/Perth or Australia/Adelaide, the picker SHALL show today's local date as its default and emit the same YYYY-MM-DD the user clicked.
+    - WHEN the time zone is UTC or America/Los_Angeles, the picker SHALL show and emit exactly the same values as before the fix.
+    - WHEN the user selects a date shortly after local midnight in Australia/Sydney (00:30 local), the picker SHALL emit that date, not the previous day.
+  </acceptance_criteria>
+  <requirements>
+    - Add a regression test that runs under at least Australia/Sydney and UTC, using the project's existing test runner. If there is no runner for that package, add a case to the existing test command's suite instead of a new framework.
+    - Add a CHANGELOG.md Fixed entry: users in time zones ahead of UTC, such as Australia, saw the previous day's date in the date picker.
+  </requirements>
+  <verification>
+    - Re-run the task 1 reproduction: under TZ=Australia/Sydney it shows today's date, and under TZ=UTC the output matches the earlier run.
+    - Run the package's test command (from research) and confirm the new regression test passes. Then temporarily revert the fix, confirm the test fails, and restore the fix.
+    - Run `cd mcp && npm run typecheck && npm test` if mcp/ changed, and the site/ typecheck and build scripts if site/ changed.
+    - Run `bash tests/smoke-test.sh` and confirm it exits 0.
+    - Use Playwright with timezoneId Australia/Sydney to screenshot the open picker at 375px and 1280px, and confirm today's date is highlighted.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: task 2 depends on the root cause found in task 1.</strategy>
+  <constraints>
+    - Fix the root-cause line, not the display. Adding or subtracting a day for some zones hides the bug and breaks DST transitions.
+    - Do not reject, clamp or skip dates to avoid the failure, and do not wrap the code in a catch-all handler.
+    - Tests check correctness: implement the general logic, and do not delete, skip or loosen existing assertions to get a pass. If an existing test asserts the wrong date, list it and ask instead of editing it.
+    - Do not add new dependencies, and do not change the stored or API value format without reporting it first.
+  </constraints>
+  <out-of-scope>
+    - New picker features, locale or format changes, and unrelated date bugs. List those in the report.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If no date picker exists in this repository, stop and report what you searched. Do not invent one.
+    If the symptom does not reproduce under any Australian time zone, report the commands and zones tried instead of changing code on speculation.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read every changed file and confirm there are no placeholders, leftover debug logging, or hard-coded offsets.
+  - Run the typecheck and test commands from research, then `bash tests/smoke-test.sh`.
+  - Review the diff. List only merge-blocking problems: file, line, why it is wrong, how to show it fails.
+  - Report each acceptance criterion as done, partial or skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed: (include where you looked)
+</check>

@@ -1,0 +1,17 @@
+fast-path: jev L1 1216ms, prior 986ms, L1b 678ms — triage=rough cell=none fit=? target=site/package.json multi=0.0074 clarity=1.6449 risk=1.0835 complexity=1.9937
+fast-path: tier C: no library cell matches; LLM (high tier) with Jev grounding (2859ms)
+Gathered deterministic project context (4581 bytes).
+Using backend: claude via host CLI (claude) (model: opus)
+Trying backend: claude (model: opus)
+PASS: task blocks found (3)
+PASS: all tasks have verification (3/3)
+PASS: check block present
+PASS: typecheck/static-analysis command found
+PASS: escape clause present
+PASS: done line present
+PASS: stops block present
+PASS: assumptions block present
+WARN: vague adjective "clean" detected
+PASS: check block re-reads changed files
+
+VALIDATION: PASS (1 warning(s))

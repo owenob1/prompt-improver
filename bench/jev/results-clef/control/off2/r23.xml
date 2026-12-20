@@ -1,0 +1,102 @@
+<context>
+  <project>Pure-Bash Agent Skill (no build step) plus `mcp/`, a TypeScript Cloudflare Worker. Bash 3.2 (macOS) and Linux are both supported; CI runs on Ubuntu and macOS. jq is optional.</project>
+  <scope>`skills/prompt-improver/scripts/assemble-generation-prompt.sh` and anything it sources or calls, likely `scripts/lib/settings.sh` (confirm by reading the script). `mcp/scripts/pack.mjs` runs this assembler, and `mcp/src/assemble.ts` is a port of it that must keep producing the same output.</scope>
+  <conventions>
+    - `lib/settings.sh` never assigns `SCRIPT_DIR` and uses `_PI_*` names. Smoke group [2/8] checks this.
+    - Every jq lookup has a hardcoded Bash fallback. Both paths must stay equivalent.
+    - Use `printf '%s\n'`, never `echo "$user_text"`. Use `grep … <<<"$VAR"`, not `echo | grep`. Use POSIX classes only. Do not pipe large strings into `grep -q` under pipefail.
+    - Bash 3.2 rules: no `mapfile`, no `${var,,}`, and use `${arr[@]+"${arr[@]}"}` for arrays that may be empty.
+    - jq's `//` treats `false` as missing. Keep the explicit `== null` checks for booleans.
+  </conventions>
+  <current-behavior>`bash scripts/assemble-generation-prompt.sh "some request"` takes about 400ms (user-reported; machine and jq presence not stated).</current-behavior>
+  <desired-behavior>Same output bytes, less wall-clock time.</desired-behavior>
+</context>
+
+<done>The assembler's median wall time over 20 runs is at least 50% lower than the recorded baseline, its stdout is byte-identical to the baseline on every fixture input with and without jq on PATH, and `bash tests/smoke-test.sh` and the `mcp` checks pass.</done>
+
+<assumptions>
+  <assumption status="confirmed">Output must not change: `mcp/test/validate.test.ts` and the assemble port fail on drift (source: CLAUDE.md).</assumption>
+  <assumption status="default" category="scope">Target: median of 20 runs drops by at least 50% (about 200ms or less from 400ms) on the executor's machine. Reason: the request gives no number, and absolute times vary by machine.</assumption>
+  <assumption status="default" category="scope">Measure and optimise both the jq path and the no-jq fallback path. Reason: either can run in practice, and the faster one must not regress the other.</assumption>
+  <assumption status="default" category="failure-handling">If profiling shows that most of the time is outside the assembler (for example, bash startup or jq startup itself), report the floor and stop short of the target rather than restructure unrelated scripts. Reason: avoids scope creep into `generate-prompt.sh`.</assumption>
+</assumptions>
+
+<task id="1" name="baseline-and-profile">
+  <description>Record the baseline output and timing, then find where the 400ms goes before changing anything.</description>
+  <requirements>
+    - Read CLAUDE.md, `assemble-generation-prompt.sh`, and every file it sources or execs.
+    - Save the baseline stdout to files outside the repo (for example, under `$TMPDIR`) for these inputs: `"some request"`, `-n`, a request with a Unicode Tag character (U+E0041), a multi-line request, and an empty request if the script accepts one. Do this with jq on PATH and again with a PATH that has no jq.
+    - Time 20 runs of each mode, and record median wall time.
+    - Profile one run with `PS4='+ $EPOCHREALTIME ${BASH_SOURCE##*/}:$LINENO ' bash -x`. Use `date +%s%N` if `EPOCHREALTIME` is missing. List the top time sinks and count the subprocesses spawned (jq, sed, cat, awk, subshells, command substitutions).
+  </requirements>
+  <verification>
+    - Baseline files exist for every input in both modes. Running the script twice gives identical bytes (`cmp`), so the baseline is deterministic.
+    - The profile summary names the top 3 sinks with milliseconds and line numbers.
+  </verification>
+</task>
+
+<task id="2" name="cut-forks" depends-on="1">
+  <description>Remove the measured hot spots while keeping output byte-identical.</description>
+  <approach>
+    Commit before editing:
+    - Cut process spawns: merge repeated jq calls into one jq invocation that emits every needed value, replace `$(cat f)` and per-line sed/grep with Bash builtins (`$(<f)`, parameter expansion) where Bash 3.2 allows, and avoid re-sourcing or re-running `load_settings` work the assembler does not use.
+    - Rejected: an on-disk cache of the assembled prompt or references. The output must stay reproducible for a given tree, and cache invalidation adds a staleness bug class.
+    - Rejected: rewriting the assembler in another language. The skill is pure Bash with no runtime dependency.
+  </approach>
+  <acceptance_criteria>
+    - WHEN the assembler runs on each task 1 input with jq on PATH, it SHALL write stdout that `cmp` reports as identical to the baseline.
+    - WHEN the assembler runs on each task 1 input with no jq on PATH, it SHALL write stdout that `cmp` reports as identical to the no-jq baseline.
+    - WHEN timed over 20 runs, the assembler's median wall time SHALL be at most 50% of the baseline median in the jq mode, and SHALL be no higher than the baseline in the no-jq mode.
+    - IF the request text is `-n`, THEN the assembler SHALL include `-n` verbatim inside `<raw-request-to-improve>`.
+  </acceptance_criteria>
+  <verification>
+    - Re-run every baseline input in both modes and `cmp` each result against its baseline file. All must report no difference.
+    - Repeat the 20-run timing and report before/after medians for both modes.
+    - `bash -n skills/prompt-improver/scripts/assemble-generation-prompt.sh skills/prompt-improver/scripts/lib/settings.sh`
+    - `bash skills/prompt-improver/scripts/smoke-test.sh` exits 0.
+    - `bash tests/smoke-test.sh` exits 0.
+    - `cd mcp && npm ci && npm run typecheck && npm test` exits 0. This covers pack generation and assemble drift.
+  </verification>
+</task>
+
+<task id="3" name="changelog" depends-on="2">
+  <description>Add a CHANGELOG.md entry giving the before/after median times.</description>
+  <verification>
+    - `git diff CHANGELOG.md` shows one new entry with both numbers.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential. Measure first, then change one hot spot at a time, and re-check `cmp` after each change so a drift points to a single edit.</strategy>
+  <constraints>
+    - Optimise only what the profile shows. Do not refactor code that does not appear in the top sinks.
+    - Any change to shared `lib/settings.sh` must keep the jq lookups and the Bash fallbacks in agreement, and must not assign `SCRIPT_DIR`.
+    - Keep Unicode Tag stripping and the DATA ONLY wrapping exactly as they are. `mcp/src/assemble.ts` mirrors them.
+    - Tests check correctness. Implement the general logic, and do not delete, skip or loosen existing assertions to get a pass. If a test is wrong, report it instead of changing it.
+  </constraints>
+  <out-of-scope>
+    - Changing reference content, prompt wording, or the order of assembled sections.
+    - Speeding up `generate-prompt.sh`, `gather-context.sh`, or the backends, unless the profile shows the assembler calls them.
+    - Editing `mcp/src/assemble.ts`, which only changes if output changes, and output must not change.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository (baseline files in `$TMPDIR` are fine).
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If the 50% target cannot be reached without changing output, Bash 3.2 compatibility, or the jq-optional design, name the floor and its cause once, keep every safe gain, and continue. Do not invent a cache or a new dependency as a workaround.
+  </escape>
+</execution>
+
+<check>
+  - Re-read every changed file. Confirm there are no placeholders, no debug `set -x` or timing code left in, and no `echo "$user_text"`.
+  - Re-run the `cmp` comparisons in both jq modes, `bash tests/smoke-test.sh`, and `cd mcp && npm run typecheck && npm test`.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails. Fix those and re-run the commands above.
+  - Report the status of each acceptance criterion (done / partial / skipped) and the before/after medians for both modes.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

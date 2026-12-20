@@ -1,0 +1,100 @@
+<context>
+  <project>A pure-Bash Agent Skill (no build step, no package manager, no compiled code), plus `mcp/`, a TypeScript Cloudflare Worker that serves the skill's rules over MCP, and `site/`, the Astro + shadcn/ui info page that worker serves at `/`. It takes a vague coding request and rewrites it into a structured XML spec by shelling out to a *separate* coding CLI (`claude`, `grok`, `codex`, `gemini`, …) headlessly, then hands the result back to the host agent to execute.</project>
+  <scope>
+    - `skills/prompt-improver/references/models-supported.md` (likely affected; confirm before editing)
+    - `skills/prompt-improver/scripts/smoke-test.sh` (likely affected; confirm before editing)
+    - `skills/prompt-improver/scripts/lib/settings.sh` (likely affected; confirm before editing)
+    - `skills/prompt-improver/scripts/generate-prompt.sh` (likely affected; confirm before editing)
+    - `bench/jev/corpus.jsonl` (likely affected; confirm before editing)
+    - `docs/investigations/jev-v2-architecture.md` (likely affected; confirm before editing)
+    - `skills/prompt-improver/scripts/lib/backend-common.sh` (likely affected; confirm before editing)
+  </scope>
+  <desired-behavior>Every reference that meant `normalize_model_id` points to its new name or location, and every test, command and output behaves exactly as before. Every reference that means this item uses `pi_normalize_model_id` instead of `normalize_model_id`, and every test, command and output behaves exactly as before.</desired-behavior>
+  <conventions>
+    - Adding a model alias means editing *two* places: the `model_aliases` object in `runtime-defaults.json` and the `case` in `_builtin_normalize_model_id`. Same for fallback chains (`model_fallback_chains` + `get_model_fallback_chain`), backend inference (`model_backend_patterns` + `infer_backend_for_model`), defaults (`default_models` + `_PI_BUILTIN_DEFAULT_MODELS_*`), and the supported list.
+  </conventions>
+  <user-request>
+    rename normalize_model_id to pi_normalize_model_id everywhere
+  </user-request>
+</context>
+
+<done>Every reference that meant `normalize_model_id` points to its new name or location, and every test, command and output behaves exactly as before.</done>
+
+<task id="1" name="restructure-target-stem">
+  <description>Restructure `normalize_model_id` as the request describes and update every reference to it, keeping behaviour unchanged. Rename or move `normalize_model_id` to `pi_normalize_model_id` and update every reference to it, without changing behaviour.</description>
+
+  <approach>
+    Commit before editing:
+    - Before editing, run `bash skills/prompt-improver/scripts/smoke-test.sh` and record which tests pass and fail, so the run after the change can be compared line for line.
+    - Before editing, list every occurrence with `git grep -nF -- 'normalize_model_id'` across code, tests, scripts, configuration, documentation and build files, and mark each line as either a reference to this item or an unrelated use of the same text.
+    - Also run `git grep -nw -- 'normalize_model_id'` and compare it with the full list: lines that appear only in the full list contain `normalize_model_id` as part of a longer name and are unrelated.
+    - Choose one mechanism and commit to it: a language-aware rename (editor or language-server refactor) when one is available, otherwise a scripted replacement applied only to the inventoried lines and reviewed hunk by hunk. Criteria: every inventoried reference covered, no unrelated match changed.
+  </approach>
+
+  <requirements>
+    <group name="references">
+      - Every inventoried reference to `normalize_model_id` that means this item, including comments, documentation and help text, now reads `pi_normalize_model_id`.
+      - Occurrences of `normalize_model_id` that mean something else (another variable, part of a longer name, ordinary prose) are unchanged.
+    </group>
+    <group name="behaviour">
+      - Apart from names, locations and the import lines they require, no logic, parameters, defaults, return values, output or exit codes change.
+      - No copy of `normalize_model_id` is left beside `pi_normalize_model_id`: the old definition or file is removed, not duplicated.
+    </group>
+  </requirements>
+
+  <examples>
+    <example>
+      <input>a line where `normalize_model_id` is only part of a longer identifier, as a prefix or suffix of another name</input>
+      <output>the line is left unchanged</output>
+      <reasoning>Only references to the item being renamed change; a longer name that contains the same text is a different name.</reasoning>
+    </example>
+    <example>
+      <input>a string, comment or configuration value that contains `normalize_model_id`</input>
+      <output>updated to `pi_normalize_model_id` when it names this item (a lookup key, a path, a documented name); unchanged when it is the same text used for something else</output>
+      <reasoning>String references break at runtime rather than at compile time, so each one is decided by what it refers to, not by whether the text matches.</reasoning>
+    </example>
+  </examples>
+
+  <verification>
+    - `git grep -nF -- 'normalize_model_id'` prints only lines that the inventory marked as unrelated uses of the same text, plus the deprecated alias if the request keeps the old name working.
+    - `git status --short` lists only files that appear in the inventory, plus the moved or newly created files the change requires.
+    - `git grep -nw -- 'normalize_model_id'` prints only lines that the inventory marked as unrelated uses of the same text.
+    - `bash skills/prompt-improver/scripts/smoke-test.sh` passes, and the same tests pass and fail as in the baseline run recorded before the change.
+    - `npm run typecheck` succeeds with no new errors.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Single task; finish it completely before reporting.</strategy>
+  <constraints>
+    - Change only what the rename, move or split requires: do not fix bugs, reformat, reorder code or rename other names (parameters, helpers, tests) that the request does not mention, even ones noticed along the way.
+  </constraints>
+  <out-of-scope>
+    - Bug fixes, new features, API changes and style cleanups noticed during the restructuring; list them in the final report instead.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If a reference to `normalize_model_id` could mean either this item or something else with the same name, list it with file and line and ask instead of guessing.
+    If `pi_normalize_model_id` already exists in the same scope or at the destination, stop and ask; do not overwrite or merge it.
+    If `normalize_model_id` turns out to be used outside the repository (a published API, import path, command name or configuration key), stop and ask whether to keep a deprecated alias before removing it.
+    If the change would alter any output, error message or runtime path, or the request is ambiguous or contradicts what the code shows, stop and ask rather than guessing or working around it.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read every changed file and the full `git diff`; confirm each hunk only renames, moves, or updates an import or reference, and revert any hunk that does anything else.
+  - Re-read every changed file and confirm each project rule listed under conventions still holds.
+  - Run `bash skills/prompt-improver/scripts/smoke-test.sh` and confirm it passes.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails. Fix those and re-run the commands above.
+  - Compare the result against every point in the user request; report done / partial / skipped for each requirement.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

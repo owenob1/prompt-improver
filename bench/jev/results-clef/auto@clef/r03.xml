@@ -1,0 +1,124 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill under `skills/prompt-improver/`, plus `mcp/` (TypeScript Cloudflare Worker serving the skill over MCP) and `site/` (Astro + shadcn/ui info page served by that Worker at `/`). CI runs `bash tests/smoke-test.sh`; the MCP job runs `cd mcp && npm ci && npm run typecheck && npm test`.</project>
+  <scope>The date picker component that shows the wrong default or selected date. The project context names no date picker. If one exists here, it is most likely under `site/` (the only UI) or `mcp/`. The executor must locate it before editing.</scope>
+  <conventions>
+    - Update `CHANGELOG.md` for user-facing changes (CLAUDE.md).
+    - `mcp/` is generated from the skill and must not become a second copy; `mcp/src/validate.ts` and `mcp/src/assemble.ts` are ports. A date picker fix must not touch them.
+    - The project ships no new dependencies for defect fixes.
+  </conventions>
+  <current-behavior>Users in Australia see yesterday's date in the date picker, as the default "today" value, as the selected value, or both.</current-behavior>
+  <desired-behavior>The date picker shows the user's local calendar date in every timezone. Users in UTC and in timezones west of UTC see no change.</desired-behavior>
+</context>
+
+<done>Under TZ=Australia/Sydney at 08:00 local on a fixed date, the date picker shows that local date instead of the previous day; under TZ=UTC and TZ=America/Los_Angeles it shows the same dates as before the fix; and `bash tests/smoke-test.sh` exits 0 with a new regression case.</done>
+
+<assumptions>
+  <assumption status="confirmed">The symptom is "yesterday's date for users in Australia" (source: the request).</assumption>
+  <assumption status="ask" category="scope">Which date picker is this? The project context lists no date-picker component. Likely: a component in `site/`, or a different repository than prompt-improver.</assumption>
+  <assumption status="default" category="terminology">"Today" means the calendar date in the user's browser or runtime timezone, not UTC and not a server timezone. Reason: a user in Sydney expects the date on their own wall calendar.</assumption>
+  <assumption status="default" category="output format">Picker values that are dates without a time travel and are stored as a `YYYY-MM-DD` calendar-date string, built from local date parts. Reason: a calendar date has no instant, so converting it through UTC is what shifts it by a day.</assumption>
+  <assumption status="default" category="ranges">The bug appears whenever local time is ahead of UTC and the local clock is before the UTC offset. For Sydney this is before 10:00 or 11:00 local time. Reason: this is the window where `new Date().toISOString()` returns the previous UTC day. Confirm this during reproduction.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase, in this order, and stop once the component is found:
+  - Read `CLAUDE.md` and `AGENTS.md` (already summarised above).
+  - Run one batch of targeted searches: `rg -n -i "date ?picker|type=\"date\"|toISOString|Calendar" site/ mcp/src` and `rg -n "toISOString\(\)\.(slice|split|substring)" --glob '!node_modules'`.
+  - Read `site/package.json` (and `mcp/package.json` if the hit is there) for the exact typecheck, test and build script names.
+  Look up only if the picker comes from a library (for example the shadcn Calendar or react-day-picker):
+  - How that library's installed version represents selected dates and timezones (source: the library's official docs for the version pinned in the lockfile).
+</research>
+
+<task id="1" name="locate-and-reproduce">
+  <description>Find the date picker and reproduce the off-by-one under an Australian timezone with a fixed clock before changing any code.</description>
+  <requirements>
+    - Record the file and line that produce the displayed date.
+    - Build the smallest reproduction: a Node one-liner or a test that calls the date-producing code with a fixed instant. For example, run 2026-12-20T08:00 local under `TZ=Australia/Sydney`, which is 2026-12-19T21:00Z.
+    - Record the actual output under TZ=Australia/Sydney, TZ=UTC and TZ=America/Los_Angeles.
+    - State the root cause in one sentence, naming the first line whose behaviour is wrong.
+  </requirements>
+  <examples>
+    <example>
+      <input>`const today = new Date().toISOString().slice(0, 10)` at 08:00 in Sydney on 2026-12-20</input>
+      <output>"2026-12-19". This is the root cause; build the string from `getFullYear()/getMonth()/getDate()` instead.</output>
+      <reasoning>`toISOString` converts to UTC. Sydney is UTC+11 in December, so 08:00 local is still the previous UTC day. Timezones west of UTC never hit this in the morning, which is why only Australian users report it.</reasoning>
+    </example>
+    <example>
+      <input>`new Date("2026-12-20")` rendered with `toLocaleDateString()` in Sydney</input>
+      <output>"20/12/2026". This is correct in Sydney, so it is not the reported cause, but the same code shows the 19th in Los Angeles.</output>
+      <reasoning>Date-only ISO strings parse as UTC midnight. East of UTC this lands later the same day; west of UTC it lands the day before. Note it as a found issue unless it is on the path of the reported symptom.</reasoning>
+    </example>
+    <example>
+      <input>The picker library is given a `Date` created at UTC midnight and displays its local date</input>
+      <output>Fix at the point where the value is created or serialised, not inside the library's render code.</output>
+      <reasoning>The root cause is the first wrong value. Patching the display hides the shift for one view while stored values stay wrong.</reasoning>
+    </example>
+  </examples>
+  <verification>
+    - Run `TZ=Australia/Sydney node -e '<reproduction>'` and confirm it prints the previous day (the symptom).
+    - Run the same with `TZ=UTC` and `TZ=America/Los_Angeles` and record both outputs as the baseline.
+  </verification>
+</task>
+
+<task id="2" name="fix-local-date" depends-on="1">
+  <description>Correct the root-cause line so the picker uses the user's local calendar date, and add a regression test.</description>
+  <approach>
+    Commit before editing:
+    - Represent picker values without a time as local calendar dates (`YYYY-MM-DD` built from local getters, parsed with `new Date(y, m - 1, d)`). Do not hard-code an Australian offset, and do not add a timezone library.
+    - Rejected: forcing UTC everywhere. It would fix the display only by shifting the bug to other timezones and would change stored values for current users.
+  </approach>
+  <acceptance_criteria>
+    - WHEN local time is 2026-12-20T08:00 under TZ=Australia/Sydney, the date picker SHALL show 2026-12-20.
+    - WHEN local time is 2026-12-20T08:00 under TZ=America/Los_Angeles or TZ=UTC, the date picker SHALL show 2026-12-20, identical to the task 1 baseline.
+    - WHEN a user selects 2026-12-20 under TZ=Australia/Sydney, the value emitted by the picker SHALL be "2026-12-20".
+    - IF the fix changes any date output recorded in the task 1 baseline for UTC or Los Angeles, THEN the change SHALL be listed in the report and SHALL NOT be merged without approval.
+  </acceptance_criteria>
+  <requirements>
+    - Add a regression case that runs under TZ=Australia/Sydney with a fixed clock, in the package's existing test runner. If the date code is shell, add the case to `bash tests/smoke-test.sh`.
+    - Add a Fixed entry to `CHANGELOG.md` describing the wrong date Australian users saw and when it occurred.
+  </requirements>
+  <verification>
+    - Re-run the task 1 reproduction under all three TZ values and confirm Sydney now prints 2026-12-20 and the other two match the baseline.
+    - Run `bash tests/smoke-test.sh` and confirm exit 0.
+    - If `mcp/` changed: run `cd mcp && npm run typecheck && npm test` and confirm exit 0.
+    - If `site/` changed: run the typecheck and build scripts found in `site/package.json` and confirm exit 0.
+    - Run `grep -n "Fixed" CHANGELOG.md` and confirm the new entry exists.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: task 2 depends on the reproduction and baseline from task 1.</strategy>
+  <constraints>
+    - Do not use `toISOString()`, `toJSON()` or `Date.UTC` to derive a calendar date shown to or entered by the user. This is the most likely cause, and it is easy to reintroduce while refactoring.
+    - Do not hard-code `Australia/*`, `+10:00` or `+11:00`. The fix must hold for every timezone, including DST changes.
+    - Do not add dependencies such as date-fns-tz, luxon or dayjs.
+    - Do not edit `mcp/src/validate.ts`, `mcp/src/assemble.ts` or the skill scripts; they are unrelated to the picker.
+    - Tests check correctness: implement the general logic, and do not delete, skip or loosen existing assertions to get a pass. If a test asserts the current wrong date, report it instead of changing it.
+  </constraints>
+  <out-of-scope>
+    - New picker features, styling or locale formatting changes.
+    - Other timezone bugs found along the way, such as the west-of-UTC parsing case in example 2 when it is off the reported path. List them under Found.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If no date picker exists in this repository, report the searches run and their results, and stop without editing code; do not build a picker or patch unrelated date code. If the symptom does not reproduce under TZ=Australia/Sydney with a fixed clock, report the inputs and times tried instead of changing code on speculation. If other code depends on the current UTC-shifted value, name that code once and continue with every part that is not blocked.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read every changed file. Confirm there are no placeholders, no hard-coded offsets and no `toISOString()` on a calendar date.
+  - Run `bash tests/smoke-test.sh`, plus the `mcp/` or `site/` typecheck and test commands for whichever package changed.
+  - Re-run the three-timezone reproduction and compare it against the task 1 baseline.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails. Fix those and re-run the commands above.
+  - Report status for each acceptance criterion: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed: (include where you searched for the picker)
+</check>

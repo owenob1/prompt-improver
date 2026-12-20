@@ -1,0 +1,110 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill (skills/prompt-improver/), plus mcp/, a TypeScript Cloudflare Worker that serves the skill's rules over MCP, plus site/, the Astro + shadcn/ui page that Worker serves at /. CI runs on GitHub Actions (.github/workflows/ci.yml, publish-tool.yml), and Workers Builds handles deploys.</project>
+  <scope>Production database credentials and every service that authenticates with them. The services may be in this repository or outside it.</scope>
+  <conventions>
+    - CLAUDE.md describes the MCP server as stateless, and no database appears in the repository context. Treat the location of the production database and its consumers as unknown until the inventory finds them.
+    - CHANGELOG.md records user-facing changes.
+    - Full suite: `bash tests/smoke-test.sh`. MCP server: `cd mcp && npm ci && npm run typecheck && npm test`.
+  </conventions>
+  <current-behavior>Every service connects with the current production credential.</current-behavior>
+  <desired-behavior>Every service connects with a newly issued credential, and the old credential is revoked with no downtime.</desired-behavior>
+</context>
+
+<done>Every inventoried service is confirmed healthy on the new credential, the old credential is revoked and rejected by the database, and no secret value appears in git, logs, or the report.</done>
+
+<assumptions>
+  <assumption status="ask" category="scope">Which production database is this, and where does it run? Likely: a managed Postgres or MySQL instance (Neon, Supabase, RDS, Cloudflare D1/Hyperdrive) or a database not referenced from this repository.</assumption>
+  <assumption status="ask" category="scope">Does "all services" mean only the consumers in this repository, or also services in other repositories and hosts? Likely: this repo's Worker plus the services listed in the secret store, or a list you supply.</assumption>
+  <assumption status="ask" category="failure-handling">Is there a maintenance window, or must rotation be zero-downtime? Likely: zero-downtime with an overlap period, or a short window with a hard cut.</assumption>
+  <assumption status="default" category="atomicity">Rotate with an overlap: issue a second credential, move every service to it, verify, and only then revoke the old one. Reason: an in-place password change breaks every consumer that has not yet been redeployed.</assumption>
+  <assumption status="default" category="storage">New values go only into the existing secret stores (Wrangler secrets, GitHub Actions secrets, the provider's secret manager). They are never written to files in the repo. Reason: a committed secret has to be rotated again.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase. These commands print file names and secret names only, never values:
+  - Read CLAUDE.md, AGENTS.md, mcp/wrangler.* and .github/workflows/*.yml for bindings, env vars and secrets.
+  - `git grep -l -i -E 'DATABASE_URL|DB_(URL|USER|PASS|PASSWORD|HOST)|POSTGRES|MYSQL|HYPERDRIVE|D1_|CONNECTION_STRING'`
+  - `cd mcp && npx wrangler secret list` (names only), and `gh secret list` plus `gh secret list --env <env>` for each environment.
+  Look up the following from the database provider's official docs:
+  - How to create a second user or credential, how to grant identical privileges, and how to revoke one without dropping the user's objects.
+  Record each source URL with the date it was checked.
+</research>
+
+<task id="1" name="inventory-consumers">
+  <description>Build the complete list of credential consumers before anything changes. This task is read-only.</description>
+  <requirements>
+    - For each consumer, give the name, where it runs, where it reads the secret (secret name and store), how it is redeployed, and how its health is checked.
+    - Mark any consumer whose secret lives outside this repository's reach as "external: user supplies access".
+    - If the inventory finds no database consumer in this repository, report that and stop at this task.
+  </requirements>
+  <verification>
+    - Each consumer in the list cites the file path or secret-store entry that proves it is a consumer.
+    - `git status --porcelain` is empty, because this task changes no files.
+  </verification>
+  <risk_level>low</risk_level>
+</task>
+
+<task id="2" name="rotation-runbook" depends-on="1">
+  <description>Write the overlap rotation as ordered steps and wait for the user's go-ahead before running any live step.</description>
+  <requirements>
+    1. Create a new credential with privileges identical to the old one. Diff the grants and confirm they match.
+    2. Update each consumer's secret store entry (for example `npx wrangler secret put <NAME>` with the value on stdin), then redeploy that consumer.
+    3. Run each consumer's health check against production. Confirm it authenticates as the new user, using the database's session or connection view.
+    4. When the old user shows zero active sessions across a full traffic cycle, revoke it.
+    5. Rollback: until step 4 runs, restore the old secret value and redeploy.
+  </requirements>
+  <verification>
+    - The database's session view shows no connections from the old user before revocation.
+    - A login attempt with the old credential fails after revocation.
+    - The health check for every consumer passes after revocation.
+    - `git grep -n` for the first 8 characters of the new value returns nothing. Run this locally and do not paste the output.
+  </verification>
+  <risk_level>high</risk_level>
+</task>
+
+<execution>
+  <strategy>Run sequentially. Task 1 completes before any step of task 2. In task 2, redeploy consumers one at a time and verify each before starting the next.</strategy>
+  <risk_assessment>
+    - Creating a credential is reversible and narrow, so run it freely once the user approves the runbook.
+    - Updating a secret or redeploying a consumer is reversible but has a moderate blast radius, so confirm before the first one.
+    - Revoking the old credential is irreversible and has a wide blast radius, so always confirm and include the evidence that no sessions remain.
+  </risk_assessment>
+  <constraints>
+    - NEVER print, echo, log, commit or paste a credential value. Pass values through stdin or the provider's secret UI. A leaked production credential forces another rotation and may expose data.
+    - Do not revoke or alter the old credential until every consumer is verified on the new one.
+    - Do not change application code or connection logic. Only secret values change.
+    - If any code changes, protect the tests: run `bash tests/smoke-test.sh` and `cd mcp && npm run typecheck && npm test`, and do not delete or loosen any assertion to get a pass.
+  </constraints>
+  <out-of-scope>
+    - Rotating API keys, OAuth secrets or Cloudflare tokens unrelated to the database.
+    - Schema changes, database migrations, or changing database providers.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop before any production change: creating the credential, updating a secret, redeploying, and revoking.
+    - Stop when a consumer's secret is outside your access.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If the database cannot hold two credentials at once, or a consumer cannot be redeployed independently, name it once. Then propose a maintenance-window cutover for that consumer only, and continue with the rest. Do not invent a workaround such as sharing the old secret.
+  </escape>
+</execution>
+
+<plan_mode_overlay>
+  In planning mode, run task 1 read-only and present task 2 as a runbook. Do not create, update, deploy or revoke anything.
+</plan_mode_overlay>
+
+<critical_reminders>
+  Secrets never touch stdout, files or the report, and this includes "confirmation" echoes. The old credential stays valid until the database itself shows it is unused.
+</critical_reminders>
+
+<check>
+  - Run `git status --porcelain` and confirm no files changed. If any did, re-read every changed file and confirm it contains no secret values.
+  - Review the diff for merge-blocking problems only: file, line, why it is wrong, how to show it fails.
+  - Report the status of each requirement: done, partial or skipped. Include each consumer's health result.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed: (include where you looked)
+</check>

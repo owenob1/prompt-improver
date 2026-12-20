@@ -1,0 +1,17 @@
+fast-path: jev L1 1209ms, prior cache, L1b 1245ms — triage=rough cell=cli-flag.output-format fit=? target=skills/prompt-improver/scripts/validate-prompt.sh multi=0.0133 clarity=1.6995 risk=0.1783 complexity=0.7284
+fast-path: tier C: cell cli-flag.output-format did not fit; LLM (low tier) with Jev grounding (1659ms)
+Gathered deterministic project context (4478 bytes).
+Using backend: claude via host CLI (claude) (model: sonnet)
+Trying backend: claude (model: sonnet)
+PASS: task blocks found (3)
+PASS: all tasks have verification (3/3)
+PASS: check block present
+PASS: typecheck/static-analysis command found
+PASS: escape clause present
+PASS: done line present
+PASS: stops block present
+PASS: assumptions block present
+PASS: check block re-reads changed files
+WARN: prompt exceeds 120 lines (175) without phasing
+
+VALIDATION: PASS (1 warning(s))

@@ -1,0 +1,89 @@
+<context>
+  <project>A pure-Bash Agent Skill (no build step, no package manager, no compiled code), plus `mcp/`, a TypeScript Cloudflare Worker that serves the skill's rules over MCP, and `site/`, the Astro + shadcn/ui info page that worker serves at `/`. It takes a vague coding request and rewrites it into a structured XML spec by shelling out to a *separate* coding CLI (`claude`, `grok`, `codex`, `gemini`, …) headlessly, then hands the result back to the host agent to execute.</project>
+  <scope>
+    - `.github/workflows/ci.yml` (the file to change)
+  </scope>
+  <current-behavior>`.github/workflows/ci.yml`: CI `.github/workflows/ci.yml` references `actions/checkout` today; note its exact current version or definition before editing.</current-behavior>
+  <desired-behavior>The workflow in `.github/workflows/ci.yml` does what the request asks and still parses; every job, step and trigger the request does not mention runs exactly as before. Requested outcome: actions/checkout to v5 in CI. Every reference to `actions/checkout` that the request covers uses `v5`.</desired-behavior>
+  <user-request>
+    bump actions/checkout to v5 in CI
+  </user-request>
+</context>
+
+<done>The workflow in `.github/workflows/ci.yml` does what the request asks and still parses; every job, step and trigger the request does not mention runs exactly as before.</done>
+
+<task id="1" name="change-ci-workflow">
+  <description>Change the CI configuration in `.github/workflows/ci.yml` as the request describes, keeping every job, step and trigger the request does not mention as it is. Change `.github/workflows/ci.yml` so that actions/checkout to v5 in CI.</description>
+
+  <approach>
+    Commit before editing:
+    - Before editing, read `.github/workflows/ci.yml` end to end and list its triggers, its jobs, the order or `needs` dependencies between jobs, and any matrix, so the change lands in the right job.
+    - Before editing, write down the exact lines of `.github/workflows/ci.yml` the change adds, removes or rewrites and what each becomes; every line outside that list stays as it is.
+    - Run `git grep -n -F 'actions/checkout'` and list every occurrence, including other workflow files, composite actions, tool-version files and docs; decide which of them the request covers before editing.
+    - Read the release notes of `actions/checkout` from the current version up to `v5` and list renamed or removed inputs, changed defaults, and new runtime or runner requirements.
+  </approach>
+
+  <requirements>
+    <group name="change">
+      - The diff to `.github/workflows/ci.yml` touches only what the request changes; key order, comments, quoting and indentation of other lines stay as they are.
+      - Keep the reference style already used for `actions/checkout`: a version tag stays a tag, and a commit hash stays a full commit hash with a trailing comment naming `v5`.
+      - Every input or option passed to `actions/checkout` is valid in `v5`: renamed ones are renamed and removed ones are removed or replaced in the same edit.
+      - The change applies to every matrix entry that uses `actions/checkout`, unless the request names specific entries.
+    </group>
+    <group name="security">
+      - Do not widen the workflow's `permissions`, and do not add `pull_request_target` or `workflow_run` triggers that check out pull request code; if the change needs a new permission, grant it on the one job that needs it with a comment giving the reason.
+    </group>
+  </requirements>
+
+  <examples>
+    <example>
+      <input>bump `actions/checkout` to `v5`, where the new version renamed an input the workflow passes</input>
+      <output>the version reference and the renamed input change in the same edit; nothing else in `.github/workflows/ci.yml` changes</output>
+      <reasoning>A bump that keeps an old input name either fails the job or silently ignores the setting.</reasoning>
+    </example>
+  </examples>
+
+  <verification>
+    - `python3 -c 'import sys, yaml; yaml.safe_load(open(sys.argv[1]))' .github/workflows/ci.yml` exits 0.
+    - `actionlint .github/workflows/ci.yml` exits 0 with no findings.
+    - `git diff --name-only` lists only CI configuration files and the companion files named in this spec.
+    - `git diff -- .github/workflows/ci.yml` shows only the lines written down in the approach; no other line of the file changed.
+    - `git grep -n -F 'actions/checkout'` shows every reference the request covers at `v5` (or at a commit hash commented with `v5`).
+  </verification>
+</task>
+
+<execution>
+  <strategy>Single task; finish it completely before reporting.</strategy>
+  <constraints>
+    - Do not change application source or test code in this task; it changes CI configuration only.
+    - Do not delete, skip or mark as allowed-to-fail any existing job or step to make the workflow pass.
+    - Do not replace a pinned version with a floating one such as `latest`, `main` or a bare major tag unless the request asks for it.
+  </constraints>
+  <out-of-scope>
+    - Upgrading actions, tools or runner images the request does not name.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If `v5` needs changes beyond the CI configuration (a newer runtime, a different runner image, or a change to the build itself), list them and ask before making them.
+    If the request is ambiguous, names a job, step or action that is not in the CI configuration, or would change what other jobs do, stop and ask rather than guessing.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read `.github/workflows/ci.yml` in full and confirm the change sits in the intended job and position, its indentation matches the surrounding lines, and nothing outside the request changed.
+  - Re-run `git grep -n -F 'actions/checkout'` and confirm the result matches the list of occurrences made in the approach.
+  - Re-read every changed file and confirm nothing outside the requested change was altered.
+  - Run `bash tests/smoke-test.sh` and confirm it passes.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails. Fix those and re-run the commands above.
+  - Compare the result against every point in the user request; report done / partial / skipped for each requirement.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

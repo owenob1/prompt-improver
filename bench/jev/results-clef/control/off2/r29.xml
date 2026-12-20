@@ -1,0 +1,85 @@
+<context>
+  <project>Repo is a Bash Agent Skill plus `mcp/` (TypeScript Cloudflare Worker) and `site/`, the Astro + shadcn/ui info page that the worker serves at `/`. Tools on PATH include node, npm and playwright.</project>
+  <scope>`site/` only. Change the dark-mode colour tokens that the shadcn primary button variant reads.</scope>
+  <conventions>
+    - shadcn/ui components take colour from theme CSS variables. The primary variant uses the primary background token and the primary-foreground text token, and a dark-mode selector overrides both.
+    - CLAUDE.md asks for a `CHANGELOG.md` entry for user-facing changes.
+    - `mcp/` serves the built site. Its own checks are `cd mcp && npm ci && npm run typecheck && npm test`.
+  </conventions>
+  <current-behavior>In dark mode, the primary button's label does not have enough contrast against the button background.</current-behavior>
+  <desired-behavior>The primary button label in dark mode meets WCAG 2.x AA contrast. Light mode looks the same as before.</desired-behavior>
+</context>
+
+<done>In dark mode, the primary button's label and background measure at least 4.5:1 contrast, the light-mode values are unchanged, and the site build exits 0.</done>
+
+<assumptions>
+  <assumption status="confirmed">The button lives in the Astro + shadcn/ui site under `site/`. (source: CLAUDE.md)</assumption>
+  <assumption status="default" category="range">Target is a contrast ratio of at least 4.5:1 between primary-foreground and primary in dark mode (WCAG AA for normal-size text). The focus ring and border must reach at least 3:1 against the page background. Reason: button labels are normal-size text.</assumption>
+  <assumption status="default" category="scope">Light-mode tokens and other variants (secondary, outline, ghost, destructive) are not changed. Reason: the request names only the primary button in dark mode.</assumption>
+  <assumption status="default" category="scope">Hover and disabled states of the primary button in dark mode are checked too. Hover must also reach 4.5:1. Reason: hover is derived from the same token.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase, stopping once the target is known:
+  - Read `site/package.json` for the build, dev and check scripts.
+  - Find where the theme variables are defined in `site/`: the dark-mode block, the primary and primary-foreground tokens, and the colour format they use (oklch, hsl or hex).
+  - Find the Button component in `site/` and confirm that the primary/default variant reads those tokens, not hardcoded classes.
+  - Check whether any other `site/` component uses the primary token as text on the dark background. Changing the token would affect those components too.
+</research>
+
+<task id="1" name="fix-dark-primary-contrast">
+  <description>Adjust the dark-mode primary and/or primary-foreground tokens so the primary button label meets AA contrast.</description>
+  <approach>
+    Commit before editing:
+    - Fix the problem in the dark-mode theme variables. Do not use a per-component class override on Button.
+    - Reason: the token is the single source of truth, and an override would drift from the rest of the theme.
+    - Change lightness first and keep the hue, so the brand colour stays recognisable.
+  </approach>
+  <acceptance_criteria>
+    - WHEN the page renders with the dark theme active, the computed colour of the primary button label against its computed background SHALL measure at least 4.5:1.
+    - WHEN the primary button is hovered in dark mode, the label SHALL measure at least 4.5:1 against the hover background.
+    - WHEN the page renders in light mode, the computed primary and primary-foreground values SHALL equal their values before the change.
+  </acceptance_criteria>
+  <verification>
+    - Run the build script found in `site/package.json` and confirm exit 0. Run its check or typecheck script too, if one exists.
+    - Serve the build. With playwright, emulate `colorScheme: 'dark'` and also apply the class or attribute that the site's dark selector uses. Read `getComputedStyle` color and background-color of the primary button, compute the WCAG contrast ratio, and print it. Expect 4.5 or higher.
+    - Repeat the measurement in light mode and confirm the values match those from `git stash` / the base commit.
+    - Take screenshots in dark and light mode at 375px and 1280px and inspect them.
+    - Run `cd mcp && npm ci && npm run typecheck && npm test` and confirm exit 0, because the worker serves the site.
+  </verification>
+</task>
+
+<execution>
+  <constraints>
+    - Edit only `site/` files and `CHANGELOG.md`. Leave `skills/`, `references/` and `mcp/src/` untouched.
+    - Leave the light-mode token block byte-for-byte unchanged. Check this with `git diff`.
+    - Keep the existing colour format of the variables, for example oklch stays oklch.
+    - Tests check correctness. Do not delete, skip or loosen existing assertions to get a pass. If a test is wrong, report it instead of changing it.
+  </constraints>
+  <out-of-scope>
+    - Redesigning the palette, or changing other variants or components.
+    - Adding a contrast-checking dependency to the site.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If the Button uses hardcoded colours instead of tokens, or the token is shared with something that would then fail contrast, name it once. Then fix the primary button with the smallest token-level change and report the conflict. Do not invent a workaround.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read every changed file and confirm there are no placeholder values or commented-out tokens.
+  - Re-run the site build, the playwright contrast measurement in dark and light mode, and the mcp checks.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails. Fix those and re-run the checks.
+  - Add a one-line `CHANGELOG.md` entry for the dark-mode contrast fix.
+  - Report the before and after contrast ratios, and status for each acceptance criterion: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

@@ -1,0 +1,16 @@
+Gathered deterministic project context (4478 bytes).
+Using backend: claude via host CLI (claude) (model: opus)
+Trying backend: claude (model: opus)
+PASS: task blocks found (2)
+PASS: all tasks have verification (2/2)
+PASS: check block present
+PASS: typecheck/static-analysis command found
+PASS: escape clause present
+PASS: done line present
+PASS: stops block present
+PASS: assumptions block present
+WARN: vague adjective "robust" detected
+PASS: check block re-reads changed files
+WARN: prompt exceeds 120 lines (137) without phasing
+
+VALIDATION: PASS (2 warning(s))

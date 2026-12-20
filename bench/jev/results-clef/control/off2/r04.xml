@@ -1,0 +1,105 @@
+<context>
+  <project>Pure-Bash Agent Skill (no build step) plus `mcp/`, a TypeScript Cloudflare Worker whose `mcp/src/validate.ts` is a line-for-line port of `validate-prompt.sh`. Bash 3.2 (macOS) and Ubuntu are both in CI.</project>
+  <scope>skills/prompt-improver/scripts/validate-prompt.sh (the fix), mcp/src/validate.ts (only if it shares the defect), a large-prompt regression case in the skill smoke test and in mcp/test/validate.test.ts, CHANGELOG.md.</scope>
+  <conventions>
+    - Do not pipe large strings into an early-exiting `grep -q` under `set -o pipefail`. SIGPIPE fails the pipeline on Ubuntu CI. Use `[[ "$VAR" == *"needle"* ]]` or `grep … <<<"$VAR"`.
+    - Never `echo "$VAR" | grep` or `echo "$user_text"`. Use `printf '%s\n'`.
+    - Use POSIX classes only (`[[:space:]]`, `grep -w`), not `\s`, `\b` or BRE `\|`.
+    - Bash 3.2 rules: no `mapfile`, no `${var,,}`, guard empty arrays with `${arr[@]+"${arr[@]}"}`.
+    - `validate.ts` must match `validate-prompt.sh` output exactly. `mcp/test/validate.test.ts` fails on any drift.
+  </conventions>
+  <current-behavior>On large prompts, `validate-prompt.sh` reports "no check block found" even though the prompt contains a `<check>` block.</current-behavior>
+  <desired-behavior>The `<check>` block is detected at any prompt size. Small-prompt results are unchanged.</desired-behavior>
+</context>
+
+<done>A generated large prompt with a valid `<check>` block passes `validate-prompt.sh` (exit 0, no "no check block found"), the same prompt without `<check>` still fails, and both smoke suites and the mcp tests pass.</done>
+
+<assumptions>
+  <assumption status="confirmed">The false "no check block found" appears only on large prompts (source: the request).</assumption>
+  <assumption status="confirmed">SIGPIPE from `printf … | grep -q` under pipefail is a known failure mode in this repo (source: CLAUDE.md, comment above smoke group [3/8]).</assumption>
+  <assumption status="default" category="ranges">"Big" means at least 128 KB of text, with `<check>` as the last block. Reason: this is above the 64 KiB pipe buffer, where SIGPIPE races begin.</assumption>
+  <assumption status="default" category="scope">Fix every SIGPIPE-prone check in `validate-prompt.sh`, not only the `<check>` one. Reason: the same pattern produces the same false failure on `<task>`, `<verification>` and `<done>`.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase, in this order, and stop once the cause is reproduced:
+  - Read skills/prompt-improver/scripts/validate-prompt.sh in full. List every `| grep -q`, `head`, `sed -n …q`, `awk … exit` or line or byte cap that reads the prompt body.
+  - Read the comment above group [3/8] in skills/prompt-improver/scripts/smoke-test.sh for the established workaround.
+  - Read the `<check>` detection in mcp/src/validate.ts and confirm whether it has a size-dependent path.
+  Candidate causes to rule in or out: SIGPIPE under pipefail, a read or line cap that cuts off the tail, and a regex that misses `<check>` with attributes or leading whitespace.
+</research>
+
+<task id="1" name="reproduce">
+  <description>Build a large-prompt fixture and reproduce the false failure before changing any code.</description>
+  <requirements>
+    - Generate the fixture from examples/fixtures/valid-prompt.xml by padding the `<context>` block to at least 128 KB, keeping `<check>` last. Use a script (printf in a loop), not hand editing.
+    - Record the exact output and exit code. Run it 5 times, because a SIGPIPE race can be intermittent.
+  </requirements>
+  <verification>
+    - `cd skills/prompt-improver && for i in 1 2 3 4 5; do bash scripts/validate-prompt.sh /tmp/big-valid.xml; echo "exit=$?"; done` shows at least one "no check block found". If it never does, follow the escape clause.
+  </verification>
+</task>
+
+<task id="2" name="fix-detection" depends-on="1">
+  <description>Make the block detection in `validate-prompt.sh` independent of prompt size.</description>
+  <approach>
+    Commit before editing:
+    - Replace the pipe-to-`grep -q` checks with `[[ "$CONTENT" == *"<check"* ]]` or `grep -q … <<<"$CONTENT"`. This is the pattern CLAUDE.md prescribes.
+    - Rejected alternative: dropping `set -o pipefail` or appending `|| true`. Either one hides real failures elsewhere in the script.
+    - If task 1 shows a truncation cap instead of SIGPIPE, remove the cap for detection and keep the existing messages unchanged.
+  </approach>
+  <acceptance_criteria>
+    - WHEN the validator runs on the 128 KB fixture that has `<check>` and re-reads files, it SHALL exit 0 and SHALL NOT print "no check block found", on all 5 runs.
+    - IF the 128 KB fixture has its `<check>` block removed, THEN the validator SHALL exit 1 and print "no check block found".
+    - WHEN the validator runs on examples/fixtures/valid-prompt.xml, it SHALL exit 0 with the same output as before the change.
+    - WHEN the validator runs on examples/fixtures/invalid-prompt.xml, it SHALL exit 1 with the same output as before the change.
+  </acceptance_criteria>
+  <verification>
+    - `cd skills/prompt-improver && bash scripts/validate-prompt.sh examples/fixtures/valid-prompt.xml; echo $?` prints 0
+    - `bash scripts/validate-prompt.sh examples/fixtures/invalid-prompt.xml; echo $?` prints 1
+    - Diff the output of both fixtures against a copy captured before the change (`git stash` run). It must be identical.
+  </verification>
+</task>
+
+<task id="3" name="regression-and-parity" depends-on="2">
+  <description>Lock the fix in with tests and keep the MCP port in sync.</description>
+  <requirements>
+    - Add a smoke-test case to skills/prompt-improver/scripts/smoke-test.sh. It generates the large fixture at runtime and asserts exit 0 with `<check>` and exit 1 without it. Do not commit a 128 KB file.
+    - If validate.ts shares the defect, port the fix and add a large-input case to mcp/test/validate.test.ts. If it does not, change only the bash file, and its output must still match.
+    - Add a Fixed entry to CHANGELOG.md.
+  </requirements>
+  <verification>
+    - `bash tests/smoke-test.sh` exits 0
+    - `cd mcp && npm ci && npm run typecheck && npm test` exits 0
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: reproduce, fix, then add the regression tests.</strategy>
+  <constraints>
+    - Tests check correctness. Implement the general fix, and do not delete, skip or loosen existing assertions to get a pass. If a test is wrong, report it instead of changing it.
+    - Keep every validator message string byte-identical. SKILL.md and the MCP parity test depend on them.
+    - Change no other validation rule, such as the warnings or the open-questions threshold.
+  </constraints>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If the failure does not reproduce at 128 KB, try 1 MB and a `<check>` with attributes. If it still does not reproduce, report the sizes and variants you tried, then harden the SIGPIPE-prone checks anyway as defensive work. Do not invent a cause.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read every changed file and confirm there are no placeholders and no new `echo "$…" |` or `| grep -q` on the prompt body.
+  - Run `bash tests/smoke-test.sh`, then `cd mcp && npm test`.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails.
+  - Report the root cause you confirmed and the status (done / partial / skipped) of each acceptance criterion.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

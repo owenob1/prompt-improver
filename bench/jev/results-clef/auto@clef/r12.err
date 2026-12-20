@@ -1,0 +1,18 @@
+fast-path: jev L1 1810ms, prior cache, L1b 1203ms — triage=rough cell=refactor.rename-move fit=true target=skills/prompt-improver/scripts/lib/settings.sh multi=0.3613 clarity=1.3696 risk=0.7417 complexity=1.5922
+fast-path: compiled refactor.rename-move: 35/50 items, 17 dropped by guards or slots; gaps=1 valid=true warnings=3
+fast-path: tier C: multi-part request (0.3613); LLM (high tier) with Jev grounding (2209ms)
+Gathered deterministic project context (4478 bytes).
+Using backend: claude via host CLI (claude) (model: opus)
+Trying backend: claude (model: opus)
+PASS: task blocks found (3)
+PASS: all tasks have verification (3/3)
+PASS: check block present
+PASS: typecheck/static-analysis command found
+PASS: escape clause present
+PASS: done line present
+PASS: stops block present
+PASS: assumptions block present
+WARN: spec runs tests but does not protect them — say tests may not be skipped, loosened or special-cased to get a pass
+PASS: check block re-reads changed files
+
+VALIDATION: PASS (1 warning(s))

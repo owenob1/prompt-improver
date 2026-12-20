@@ -1,0 +1,17 @@
+fast-path: jev L1 785ms, prior cache, L1b 741ms — triage=trivial cell=ci.workflow fit=true target=none multi=0.0143 clarity=1.8578 risk=0.4223 complexity=0.6412
+fast-path: compiled ci.workflow: 19/48 items, 29 dropped by guards or slots; gaps=1 valid=true warnings=6
+fast-path: tier C: cell ci.workflow leaves too much unfilled (description); LLM (low tier) with Jev grounding (1962ms)
+Gathered deterministic project context (4478 bytes).
+Using backend: claude via host CLI (claude) (model: sonnet)
+Trying backend: claude (model: sonnet)
+PASS: task blocks found (1)
+PASS: all tasks have verification (1/1)
+PASS: check block present
+PASS: typecheck/static-analysis command found
+PASS: escape clause present
+PASS: done line present
+PASS: stops block present
+PASS: assumptions block present
+PASS: check block re-reads changed files
+
+VALIDATION: PASS

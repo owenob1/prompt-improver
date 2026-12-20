@@ -1,0 +1,16 @@
+fast-path: jev L1 947ms, prior cache, L1b 584ms — triage=rough cell=cli-flag.output-format fit=true target=skills/prompt-improver/scripts/validate-prompt.sh multi=0.0053 clarity=1.5594 risk=0.4401 complexity=1.4066
+fast-path: compiled cli-flag.output-format: 43/55 items, 12 dropped by guards or slots; gaps=0 valid=true warnings=3
+fast-path: tier A: compiled from cli-flag.output-format in 1337ms (L0 141ms, Jev 988ms)
+PASS: task blocks found (2)
+PASS: all tasks have verification (2/2)
+PASS: check block present
+PASS: explicit non-typed or script verification found
+PASS: escape clause present
+PASS: done line present
+PASS: stops block present
+WARN: no <assumptions> block — list the gaps the request leaves open, each confirmed, default or ask
+WARN: spec runs tests but does not protect them — say tests may not be skipped, loosened or special-cased to get a pass
+PASS: check block re-reads changed files
+WARN: prompt exceeds 120 lines (143) without phasing
+
+VALIDATION: PASS (3 warning(s))

@@ -1,0 +1,120 @@
+<context>
+  <project>Pure-Bash Agent Skill (no build step, no package manager). Tests are Bash smoke scripts; CI runs `bash tests/smoke-test.sh` on Ubuntu and macOS.</project>
+  <scope>`skills/prompt-improver/scripts/lib/settings.sh` (read only: `_builtin_normalize_model_id` and the normalizer that calls it), `skills/prompt-improver/config/runtime-defaults.json` (read only: `model_aliases`), `skills/prompt-improver/scripts/smoke-test.sh` (modify: add assertions).</scope>
+  <conventions>
+    - jq is optional. Every table lookup in `lib/settings.sh` has a hardcoded Bash fallback. A model alias lives in two places: `model_aliases` in `runtime-defaults.json` and the `case` in `_builtin_normalize_model_id`. Smoke groups `[9]`–`[11]` cover these pairs.
+    - Smoke groups `[19]`–`[24]` already run under `env -i` with a stub-first `PATH`, including a no-jq `PATH`. Reuse that technique.
+    - Bash 3.2 must work: no `mapfile`, no `${var,,}`, guard possibly-empty arrays with `${arr[@]+"${arr[@]}"}` under `set -u`.
+    - Use `printf '%s\n'`, not `echo "$var"`. Use `[[ "$VAR" == *"needle"* ]]` or `grep … <<<"$VAR"`, never `echo | grep -q` under `pipefail`. Use POSIX classes only (no `\s`, `\b`, BRE `\|`), because BSD grep on macOS runs in CI.
+    - `lib/settings.sh` must never assign `SCRIPT_DIR`; the test must not depend on it doing so.
+  </conventions>
+  <current-behavior>The Bash fallback in `_builtin_normalize_model_id` is checked only through the existing `[9]`–`[11]` pair checks. No test pins its exact output per input or exercises it with jq absent from PATH.</current-behavior>
+  <desired-behavior>The smoke suite fails when the fallback returns a different id than the jq path for any alias, or when the fallback's handling of unknown or edge-case input changes.</desired-behavior>
+</context>
+
+<done>`bash skills/prompt-improver/scripts/smoke-test.sh` and `bash tests/smoke-test.sh` exit 0 with new assertions on `_builtin_normalize_model_id`, and temporarily deleting one alias from its `case` makes the skill smoke test exit non-zero.</done>
+
+<assumptions>
+  <assumption status="confirmed">The fallback must agree with `model_aliases` in `runtime-defaults.json` (source: CLAUDE.md, "Adding a model alias means editing two places").</assumption>
+  <assumption status="confirmed">Tests live in the Bash smoke suite; there is no other test framework for the skill (source: CLAUDE.md, Commands).</assumption>
+  <assumption status="default" category="scope">Extend the existing alias group among `[9]`–`[11]` instead of adding a new numbered group. Reason: keeps the "25 groups" count and the `[N/…]` headers stable; add a new group only if the existing one is structured so that extending it would obscure its purpose.</assumption>
+  <assumption status="default" category="failure handling">Edge-case inputs (unknown id, empty string, the literal `-n`, mixed case, surrounding whitespace) are asserted against what the function returns today. Reason: the request asks for tests, not behaviour changes; a surprising result is reported, not fixed.</assumption>
+  <assumption status="default" category="scope">No CHANGELOG entry. Reason: test-only change, not user-facing.</assumption>
+</assumptions>
+
+<task id="1" name="read-fallback-and-existing-checks">
+  <description>Read the function, its caller, the alias table, and the existing `[9]`–`[11]` checks before writing any assertion.</description>
+  <requirements>
+    - Read `_builtin_normalize_model_id` and the normalizer that falls back to it in `lib/settings.sh`; note how the caller decides jq is absent.
+    - Read `model_aliases` in `runtime-defaults.json`.
+    - Read smoke groups `[9]`–`[11]` and one of `[19]`–`[24]` to reuse their no-jq PATH setup and their pass/fail helpers.
+    - List what the existing checks already cover so the new assertions add coverage instead of duplicating it.
+  </requirements>
+  <verification>
+    - `grep -n '_builtin_normalize_model_id' skills/prompt-improver/scripts/lib/settings.sh skills/prompt-improver/scripts/smoke-test.sh` lists the definition, its call sites, and any existing test references.
+    - Confirm no files were changed by this task (`git status --short` is empty).
+  </verification>
+</task>
+
+<task id="2" name="add-fallback-assertions" depends-on="1">
+  <description>Add smoke assertions that pin the Bash fallback's output and its parity with the jq table.</description>
+  <approach>
+    Commit before editing:
+    - Two layers. (a) Call `_builtin_normalize_model_id` directly after sourcing `lib/settings.sh`, with a table of input → expected output. (b) Call the public normalizer in a subshell whose PATH has no jq, reusing the `[19]`–`[24]` setup, and assert it matches the direct call for every alias.
+    - Parity source: read the alias keys and values from `runtime-defaults.json` with jq in the test harness when jq is available, and compare each against the fallback. When the harness itself has no jq, run the hardcoded table only and print that parity was skipped.
+    - Rejected: testing only through the public normalizer with jq present. That path never reaches the fallback.
+  </approach>
+  <requirements>
+    - Assert every key in `model_aliases` maps to the same id through the fallback as through the jq table.
+    - Assert at least one canonical id (an alias target) passes through unchanged.
+    - Assert an unknown but safe id (for example `some-unknown-model-1`) returns what the function returns today.
+    - Assert the empty string and the literal `-n` are handled without the shell printing nothing unexpectedly or erroring under `set -u`.
+    - Each failing assertion prints the input, the expected value, and the actual value.
+  </requirements>
+  <acceptance_criteria>
+    - WHEN an alias exists in `model_aliases` but not in the fallback `case`, the skill smoke test SHALL exit non-zero and print that alias.
+    - WHEN the public normalizer runs with no jq on PATH, it SHALL return the same id as `_builtin_normalize_model_id` for every alias key.
+    - WHEN the input is `-n`, the fallback test SHALL capture the output via `printf '%s\n'`-safe handling and assert its exact value.
+    - WHILE jq is absent from the harness, the new checks SHALL still run the hardcoded table and SHALL print one line stating parity was skipped.
+  </acceptance_criteria>
+  <examples>
+    <example>
+      <input>Alias key present in `model_aliases`, e.g. a short family alias</input>
+      <output>Fallback output equals `jq -r '.model_aliases[$k]'` output; pass.</output>
+      <reasoning>This is the drift the two-place rule in CLAUDE.md exists to catch.</reasoning>
+    </example>
+    <example>
+      <input>`some-unknown-model-1`</input>
+      <output>Assert the exact current return value (likely unchanged pass-through; confirm by reading the function).</output>
+      <reasoning>Pins behaviour for ids the table does not know, so a future `case` edit cannot silently start rewriting them.</reasoning>
+    </example>
+    <example>
+      <input>`-n`</input>
+      <output>Exact current return value, captured without `echo`.</output>
+      <reasoning>CLAUDE.md names `-n` as the input `echo` swallows; the test must not reproduce the bug it guards against.</reasoning>
+    </example>
+  </examples>
+  <verification>
+    - `bash -n skills/prompt-improver/scripts/smoke-test.sh` exits 0.
+    - `bash skills/prompt-improver/scripts/smoke-test.sh` exits 0.
+    - Mutation check: comment out one alias line in the fallback `case`, run the skill smoke test, confirm it exits non-zero and names that alias, then restore the line and confirm `git diff skills/prompt-improver/scripts/lib/settings.sh` is empty.
+    - `env -i PATH=/usr/bin:/bin bash skills/prompt-improver/scripts/smoke-test.sh` (or the suite's own no-jq PATH) still exits 0 if jq lives outside those dirs; otherwise note it under Unconfirmed.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: task 1, then task 2.</strategy>
+  <constraints>
+    - Do not change `_builtin_normalize_model_id`, `model_aliases`, or any other runtime code. If a test exposes a mismatch, leave the assertion failing-proof by reporting it, not by editing the table to match.
+    - Tests check correctness: implement the general logic, and do not delete, skip or loosen existing assertions to get a pass; if a test is wrong, report it instead of changing it.
+    - Keep everything Bash 3.2 compatible and BSD-grep compatible; macOS CI runs this suite.
+    - Do not pipe the jq alias output into an early-exiting `grep -q` under `pipefail`; loop over keys with `while IFS= read -r`.
+    - Source `lib/settings.sh` in a subshell so its functions and `_PI_*` variables do not leak into later groups.
+  </constraints>
+  <out-of-scope>
+    - Tests for `get_model_fallback_chain`, `infer_backend_for_model`, or default-model fallbacks.
+    - Edits to `mcp/`, `site/`, or the references.
+    - Adding a test framework (bats, shunit2).
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If the fallback and the jq table already disagree for some alias, name the alias once in the report, keep the parity assertion as written, and continue with the rest. Do not edit either table to make the test pass.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read `skills/prompt-improver/scripts/smoke-test.sh` around the changed group; confirm no placeholder assertions and that `lib/settings.sh` is unchanged (`git diff --stat`).
+  - Run `bash skills/prompt-improver/scripts/smoke-test.sh` and `bash tests/smoke-test.sh`; both exit 0. No typecheck exists for the skill.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails.
+  - Report status for each requirement in task 2: done / partial / skipped, plus the mutation-check result.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

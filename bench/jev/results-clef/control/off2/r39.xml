@@ -1,0 +1,4 @@
+HOST_BOUNCE:RATE_LIMITED
+tried: claude/opus 
+failure_kind: rate_limit
+raw_request: build a subagent that reads GitHub issues and opens PRs to fix them automatically

@@ -1,0 +1,114 @@
+<context>
+  <project>Pure-Bash Agent Skill under skills/prompt-improver/ (offline smoke suite with stub CLIs), plus mcp/, a TypeScript Cloudflare Worker with its own tests, plus site/ (Astro + shadcn/ui). CI runs on GitHub Actions (.github/workflows/ci.yml) on Ubuntu and macOS.</project>
+  <scope>Whichever tests cover authentication. Their location is not in the gathered context: they may be in mcp/test/, in tests/smoke-test.sh, or in skills/prompt-improver/scripts/smoke-test.sh. Locate them first.</scope>
+  <conventions>
+    - Full suite: `bash tests/smoke-test.sh`. MCP job: `cd mcp && npm ci && npm run typecheck && npm test`.
+    - Bash 3.2 compatible. No `mapfile`, no `${var,,}`. Use `${arr[@]+"${arr[@]}"}` on arrays that may be empty under `set -u`.
+    - POSIX grep classes only (`[[:space:]]`, `grep -w`). No `\s`, `\b` or BRE `\|`, because macOS BSD grep rejects them.
+    - Do not pipe large strings into an early-exiting `grep -q` under `set -o pipefail`: SIGPIPE fails on Ubuntu CI. Use `[[ "$VAR" == *needle* ]]` instead.
+    - Use `printf '%s\n'`, never `echo "$user_text"`.
+    - Backend timeouts live in lib/backend-common.sh (`timeout` → `gtimeout` → bash watchdog).
+  </conventions>
+  <current-behavior>The auth tests pass sometimes and fail sometimes on CI. The user did not give the failing job, runner OS, or error text.</current-behavior>
+  <desired-behavior>The auth tests pass on every CI run on both runners, because the root cause of the nondeterminism has been fixed.</desired-behavior>
+</context>
+
+<done>The root cause of the auth test flakiness is named with evidence, fixed, and the affected tests pass 20 consecutive local runs plus the full CI suite. If no change is allowed yet, the plan is written and approved.</done>
+
+<assumptions>
+  <assumption status="ask" category="scope">Which tests are "the auth tests", and is there a failing CI run to start from? Likely: the auth or token tests in mcp/test/ (link to a failing run), or a smoke-test group that exercises CLI login or account-limit detection.</assumption>
+  <assumption status="default" category="failure-handling">Fix the root cause in test or source code. Do not add retries, skips or longer sleeps. Reason: retries hide the race and the flake returns.</assumption>
+  <assumption status="default" category="scope">Both CI runners (Ubuntu and macOS) count. Reason: CLAUDE.md lists platform differences (SIGPIPE, BSD grep) as known flake sources.</assumption>
+  <assumption status="default" category="ranges">"Fixed" means 20 consecutive local passes of the affected file or group, and green CI. Reason: one pass does not demonstrate that a flake is gone.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase in tiers, and stop once the target tests are known:
+  - Read CLAUDE.md, AGENTS.md and .github/workflows/ci.yml to learn which jobs run which suites on which OS.
+  - Run one batch of targeted searches for auth-related tests, for example `rg -il 'auth|token|oauth|bearer|login' mcp/test tests skills/prompt-improver/scripts`.
+  - Pull recent failures with `gh run list --workflow ci.yml --status failure --limit 20`, then `gh run view <id> --log-failed`. Record the job, OS, test name and verbatim error for each failure.
+</research>
+
+<task id="1" name="reproduce-and-diagnose">
+  <description>Identify the flaky auth tests and the root cause of the nondeterminism, with evidence from CI logs and local repeated runs.</description>
+  <requirements>
+    - Quote the verbatim failing assertion or error from at least one CI log.
+    - Reproduce locally by looping the affected test 20 to 50 times, for example `for i in $(seq 1 30); do cd mcp &amp;&amp; npx vitest run test/&lt;file&gt; || echo FAIL $i; cd ..; done`. For a smoke test, loop `bash tests/smoke-test.sh`.
+    - Classify the cause as one of: timing or race, shared state between tests, clock or token-expiry dependence, ordering dependence, environment or PATH leakage, platform difference (Ubuntu vs macOS), network dependence, or SIGPIPE under pipefail.
+  </requirements>
+  <examples>
+    <example>
+      <input>A token-expiry test asserts "expired" but passes about 1 run in 10.</input>
+      <output>Cause: the test builds a token with exp = now + 1s and asserts after a real delay. Fix: inject a fake clock or fixed timestamps.</output>
+      <reasoning>The failure depends on wall-clock timing, so a longer sleep only lowers the odds. A controlled clock removes the race entirely.</reasoning>
+    </example>
+    <example>
+      <input>A smoke group fails only on Ubuntu with exit 141.</input>
+      <output>Cause: `printf ... | grep -q` under pipefail gets SIGPIPE. Fix: use `[[ "$out" == *needle* ]]`.</output>
+      <reasoning>Exit 141 is 128 + SIGPIPE. CLAUDE.md names this exact trap, and the fix is the pattern it prescribes.</reasoning>
+    </example>
+    <example>
+      <input>An auth test passes alone but fails when the full file runs.</input>
+      <output>Cause: module-level state such as a cached handle or env var leaks between tests. Fix: reset that state in beforeEach.</output>
+      <reasoning>Order-dependent failure points to shared state rather than timing, so adding retries would mask it.</reasoning>
+    </example>
+  </examples>
+  <verification>
+    - The looped run shows at least one failure before any change, or the report says it did not reproduce locally and cites the CI evidence instead.
+    - Running `gh run view &lt;id&gt; --log-failed` shows the error quoted in the report.
+  </verification>
+</task>
+
+<task id="2" name="fix-root-cause" depends-on="1">
+  <description>Remove the nondeterminism at its source.</description>
+  <acceptance_criteria>
+    - WHEN the affected test runs 20 times in a row locally, it SHALL exit 0 on every run.
+    - WHEN `bash tests/smoke-test.sh` runs, it SHALL exit 0.
+    - WHEN `cd mcp &amp;&amp; npm run typecheck &amp;&amp; npm test` runs, it SHALL exit 0.
+    - IF the cause is platform-specific, THEN the fix SHALL use constructs valid in both Bash 3.2 and BSD grep.
+  </acceptance_criteria>
+  <verification>
+    - Rerun the 20-iteration loop from task 1 and confirm 0 FAIL lines.
+    - Run `bash tests/smoke-test.sh` and confirm exit 0.
+    - Run `cd mcp &amp;&amp; npm ci &amp;&amp; npm run typecheck &amp;&amp; npm test` and confirm exit 0.
+    - Run `git diff --stat` and confirm only the files named in the diagnosis changed, plus CHANGELOG.md if the fix touches user-facing behaviour.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential. In plan mode, deliver task 1 findings and a proposed task 2 diff for approval, without editing files.</strategy>
+  <constraints>
+    - Tests check correctness. Implement the general fix, and do not delete, skip, retry-wrap or loosen existing assertions to get a pass. If a test is wrong, report it instead of changing it.
+    - Do not raise timeouts or add sleeps as the fix. A timeout change is acceptable only if the diagnosis shows the limit itself is wrong, and the report must state that reason.
+    - Keep tests offline. Use the existing stub CLIs and stubs, and do not hit real auth endpoints.
+    - If source code (not test code) is at fault, keep the change minimal, and keep mcp/src/validate.ts and mcp/src/assemble.ts in line with their Bash counterparts.
+  </constraints>
+  <out-of-scope>
+    - Unrelated flaky or slow tests.
+    - CI workflow restructuring beyond what the root cause requires.
+    - Refactoring the auth code itself.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If no auth tests exist, or none fail locally or in recent CI logs, say so once with the searches and runs you made, and stop there.
+    Do not pick some other test to "fix" as a workaround.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read every changed file. Verify no placeholders, skipped tests or loosened assertions. In plan mode, confirm no files were changed.
+  - Run `bash tests/smoke-test.sh`.
+  - Run `cd mcp &amp;&amp; npm run typecheck &amp;&amp; npm test`.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails.
+  - Report status for each requirement: done, partial or skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found: (root cause, with the CI evidence)
+    Unconfirmed: (for example, macOS behaviour if only tested on Linux, and where you looked)
+</check>

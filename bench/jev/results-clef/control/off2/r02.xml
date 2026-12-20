@@ -1,0 +1,115 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill (skills/prompt-improver/), a stateless TypeScript Cloudflare Worker serving MCP (mcp/), and an Astro + shadcn/ui static info page (site/) served by that Worker at `/`.</project>
+  <scope>Unknown. The deterministic context shows no authentication, login, session, or cookie code in this repository. CLAUDE.md states the MCP server "is stateless and calls no model", and site/ is a static info page.</scope>
+  <conventions>
+    - Full suite: `bash tests/smoke-test.sh` (what CI runs).
+    - MCP server: `cd mcp && npm ci && npm run typecheck && npm test`.
+    - Update CHANGELOG.md for user-facing changes.
+  </conventions>
+  <current-behavior>Users are logged out at seemingly random times, roughly 5 minutes after logging in (source: the request).</current-behavior>
+  <desired-behavior>Users stay logged in for the intended session lifetime. A logout happens only on explicit logout or when the configured expiry is reached.</desired-behavior>
+  <error>None supplied. No log line, status code, or browser console output was provided.</error>
+</context>
+
+<done>The root cause of the 5-minute logout is named with file and line evidence, a fix keeps a logged-in user's next authenticated request succeeding after 6 minutes, and the repo's test commands exit 0. Alternatively, if no login exists in this repository, the run stops and reports that with the searches performed.</done>
+
+<assumptions>
+  <assumption status="confirmed">Logouts happen about 5 minutes after login (source: the request).</assumption>
+  <assumption status="ask" category="scope">This repository has no visible login or session layer: the MCP Worker is stateless and site/ is static. Which application logs users out? Likely: a different repository, or an auth layer in front of this Worker, such as Cloudflare Access.</assumption>
+  <assumption status="ask" category="failure-handling">What does "logged out" look like to the user? Likely: a redirect to a login page, or a 401 from an API call, or an MCP client that must re-authorise.</assumption>
+  <assumption status="default" category="terminology">"Randomly after about 5 minutes" is treated as a fixed expiry rather than true randomness. Reason: a consistent duration near 300 s usually points to a token or cookie TTL, a refresh that never fires, or session state lost between isolates or instances.</assumption>
+  <assumption status="default" category="scope">The intended session lifetime is whatever the auth config already declares. Reason: the request asks to fix unwanted logouts, not to change the lifetime policy.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase, cheapest first, and stop once the auth code is found or ruled out:
+  - Read CLAUDE.md and AGENTS.md (already summarised above), then mcp/wrangler config and mcp/src/server.ts for any auth, OAuth, cookie, or session handling.
+  - Run one batch of searches: `rg -n -i "session|cookie|jwt|token|expires|maxAge|max-age|ttl|refresh|oauth|logout|login|300|5 \* 60" mcp/src site/src`.
+  - If an auth layer is found, look up the current expiry and refresh semantics from the vendor's official docs. Examples: Cloudflare Access session duration, an OAuth provider's access-token lifetime, MCP authorization spec token refresh. Record the source URL and the date checked.
+</research>
+
+<task id="1" name="locate-auth-layer">
+  <description>Determine whether any code or config in this repository issues, stores, or checks a user session. Report where it is, or confirm that it is absent.</description>
+  <requirements>
+    - List every file and line that sets an expiry, TTL, cookie attribute, or token lifetime.
+    - List any in-memory session store. In a Worker, module-scope state is lost when an isolate is evicted, which commonly takes minutes.
+    - If nothing is found, report the exact searches run and their empty results, then stop. Do not build an auth system.
+  </requirements>
+  <verification>
+    - Run the rg search from the research block and paste its output, or state that it was empty.
+    - Run `git status --porcelain` and confirm no files changed during this task.
+  </verification>
+</task>
+
+<task id="2" name="reproduce-and-fix" depends-on="1">
+  <description>Reproduce the 5-minute logout, identify the root cause, and fix it at the source.</description>
+  <approach>
+    Commit before editing:
+    - Fix the cause, not the symptom. Candidate causes are a TTL or Max-Age near 300 s, a refresh that never runs, or session state held in Worker memory. Matching causes are fixed in place. For example, persist session state in the store the repo already uses, rather than raising every timeout.
+    - Rejected: lengthening the expiry as a blanket fix. It hides a broken refresh, and it widens the window in which a stolen token stays valid.
+  </approach>
+  <examples>
+    <example>
+      <input>A cookie is set with Max-Age=300, and the server-side session lasts 24 h.</input>
+      <output>Align the cookie Max-Age with the server session lifetime.</output>
+      <reasoning>The two lifetimes disagree, and the shorter one wins in the browser. The config mismatch is the cause.</reasoning>
+    </example>
+    <example>
+      <input>An access token lasts 5 min, a refresh token exists, and the client never calls refresh.</input>
+      <output>Add or repair the refresh call on 401 or before expiry. Keep the 5 min access-token lifetime.</output>
+      <reasoning>Short access tokens are intended. The bug is the missing refresh, so changing the TTL would be wrong.</reasoning>
+    </example>
+    <example>
+      <input>Sessions are kept in a module-level Map inside the Worker.</input>
+      <output>Move the sessions to the durable store already configured (KV or a Durable Object). If none is configured, stop and report it.</output>
+      <reasoning>The timing looks random because isolate eviction is random. Adding storage infrastructure is a design decision for the user.</reasoning>
+    </example>
+  </examples>
+  <acceptance_criteria>
+    - WHEN a user logs in and sends an authenticated request 6 minutes later, the server SHALL respond with the same success status as at minute 0, not 401 or a redirect to login.
+    - WHEN the configured session lifetime has elapsed with no refresh, the server SHALL reject the request with the existing unauthenticated response.
+    - IF a refresh token is valid when the access token expires, THEN the client or server SHALL obtain a new access token without user interaction.
+  </acceptance_criteria>
+  <verification>
+    - Add a test that advances time by 6 minutes (fake timers, or an injected clock) and asserts that the authenticated request still succeeds. Confirm it fails before the fix and passes after.
+    - Run `cd mcp && npm run typecheck && npm test`. Expect exit 0.
+    - Run `bash tests/smoke-test.sh`. Expect exit 0.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential. Task 2 runs only if task 1 finds an auth layer in this repository.</strategy>
+  <constraints>
+    - Do not change token or session lifetimes unless the root cause is a misconfigured lifetime, because a longer lifetime weakens security without fixing a broken refresh.
+    - Keep the MCP server stateless as documented in CLAUDE.md. Do not add session storage to it without the user's approval.
+    - Do not weaken cookie flags (HttpOnly, Secure, SameSite) to make a cookie persist.
+    - Tests check correctness: implement the general logic, and do not delete, skip or loosen existing assertions to get a pass. If a test is wrong, report it instead of changing it.
+  </constraints>
+  <out-of-scope>
+    - Building a new login system in this repository.
+    - Changing the Jev fast path, backend scripts, or prompt references.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If task 1 finds no session handling in this repository, name that once, report the searches run, and stop. Do not invent an auth layer or guess at another codebase. The same rule applies if the fix needs infrastructure that is not configured: name it once and continue with every part that is not blocked.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read every changed file and verify there are no placeholders or empty handlers. If task 1 ended the run, confirm no files were changed with `git status --porcelain`.
+  - Run `cd mcp && npm run typecheck && npm test`.
+  - Run `bash tests/smoke-test.sh`.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails.
+  - Report status for each acceptance criterion: done / partial / skipped.
+  - Add a CHANGELOG.md entry if user-facing behaviour changed.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed: include where you looked
+</check>

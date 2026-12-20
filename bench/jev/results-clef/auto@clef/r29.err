@@ -1,0 +1,16 @@
+fast-path: jev L1 2469ms, prior cache, L1b 1063ms — triage=rough cell=bugfix.script fit=? target=site/src/components/ui/button.tsx multi=0.0099 clarity=0.8983 risk=0.3278 complexity=1.1507
+fast-path: tier C: unclear request (clarity 0.8983); LLM (high tier) with Jev grounding (3881ms)
+Gathered deterministic project context (4478 bytes).
+Using backend: claude via host CLI (claude) (model: opus)
+Trying backend: claude (model: opus)
+PASS: task blocks found (1)
+PASS: all tasks have verification (1/1)
+PASS: check block present
+PASS: typecheck/static-analysis command found
+PASS: escape clause present
+PASS: done line present
+PASS: stops block present
+PASS: assumptions block present
+PASS: check block re-reads changed files
+
+VALIDATION: PASS

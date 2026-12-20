@@ -1,0 +1,110 @@
+<context>
+  <project>Pure-Bash Agent Skill under skills/prompt-improver/ (no build step), plus mcp/ (TypeScript Cloudflare Worker serving the skill over MCP) and site/ (Astro + shadcn/ui info page). CI runs on Ubuntu and macOS.</project>
+  <scope>To be confirmed: skills/prompt-improver/scripts/, mcp/src/, site/, or all three. Installable content lives only in skills/prompt-improver/; plugins/prompt-improver/skills/prompt-improver is a symlink to it.</scope>
+  <conventions>
+    - Some code looks redundant but exists on purpose (from CLAUDE.md): paired jq tables and Bash fallbacks in lib/settings.sh, explicit `if .key == null` boolean reads in load_settings, `grep … &lt;&lt;&lt;"$VAR"` and `printf '%s\n'` instead of `echo | grep`, `${arr[@]+"${arr[@]}"}` for Bash 3.2.
+    - mcp/src/validate.ts is a line-for-line port of validate-prompt.sh, and mcp/src/assemble.ts mirrors assemble-generation-prompt.sh. A change to one requires the same change to the other.
+    - generate-prompt.sh exit codes 0–4 and the HOST_BOUNCE stdout prefix are load-bearing.
+    - SKILL.md and references/ are the product text the generator reads verbatim. They are not code to tidy.
+  </conventions>
+  <current-behavior>bash tests/smoke-test.sh and the mcp test suite pass on the base branch (confirm in task 1).</current-behavior>
+  <desired-behavior>The code is easier to read, with less duplication and less dead code, and its observable behaviour is unchanged.</desired-behavior>
+</context>
+
+<done>A cleanup diff limited to the confirmed scope is ready, every change on it is behaviour-preserving, and bash tests/smoke-test.sh exits 0 (plus `cd mcp &amp;&amp; npm run typecheck &amp;&amp; npm test` exits 0 if mcp/ was touched).</done>
+
+<assumptions>
+  <assumption status="ask" category="scope">Which part of the code should be cleaned up? Likely: the Bash skill scripts (skills/prompt-improver/scripts/) or the whole repo (scripts, mcp/src, site/)</assumption>
+  <assumption status="ask" category="terminology">What does "clean up" cover? Likely: dead code, duplication and naming only (no behaviour change), or also restructuring larger scripts such as generate-prompt.sh</assumption>
+  <assumption status="default" category="scope">Behaviour, CLI flags, exit codes, settings keys and stdout formats stay identical. Reason: SKILL.md, the MCP server and users' settings files depend on them.</assumption>
+  <assumption status="default" category="scope">No CHANGELOG.md entry unless a change is visible to users. Reason: CLAUDE.md requires entries only for user-facing changes.</assumption>
+  <assumption status="confirmed">Test command is `bash tests/smoke-test.sh`. The MCP checks are `cd mcp &amp;&amp; npm ci &amp;&amp; npm run typecheck &amp;&amp; npm test`. There is no linter or formatter for Bash. (source: CLAUDE.md)</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase, cheapest first:
+  - Read CLAUDE.md "Conventions and traps" and AGENTS.md in full before opening any script.
+  - In one batch of targeted searches within the confirmed scope, find unused functions (defined but never called), commented-out blocks, and duplicated helpers. Stop once the candidate list is complete.
+  - For each candidate in skills/prompt-improver/scripts/lib/, check whether a smoke group asserts on it before treating it as dead.
+</research>
+
+<task id="1" name="audit-cleanup-candidates">
+  <description>Record the baseline test status, then list cleanup candidates in TASKS.md before editing anything.</description>
+  <requirements>
+    - Run the test commands on the unmodified tree and record their exit codes in TASKS.md.
+    - List each candidate as: file:line, kind (dead code / duplication / naming / comment), the proposed change, and why it is behaviour-preserving.
+    - Mark a candidate "keep" when it matches a CLAUDE.md trap. Do not edit it.
+  </requirements>
+  <examples>
+    <example>
+      <input>lib/settings.sh: a `case` in _builtin_normalize_model_id duplicates model_aliases in runtime-defaults.json</input>
+      <output>keep</output>
+      <reasoning>This is the deliberate no-jq fallback. Smoke groups [9]–[11] check that the pair matches, so removing either side breaks the jq-optional design.</reasoning>
+    </example>
+    <example>
+      <input>A helper function defined in a backend script that nothing calls, with no smoke group referencing it</input>
+      <output>remove</output>
+      <reasoning>It is unreachable, and the deletion is provable by searching for callers plus a passing smoke run.</reasoning>
+    </example>
+    <example>
+      <input>`echo "$request" | grep -q foo` in a script</input>
+      <output>change to `[[ "$request" == *"foo"* ]]`</output>
+      <reasoning>This brings the line into line with the CLAUDE.md convention. It also fixes the `-n` and SIGPIPE hazards without changing what matches.</reasoning>
+    </example>
+  </examples>
+  <verification>
+    - `bash tests/smoke-test.sh; echo $?`: the baseline exit code is recorded in TASKS.md.
+    - `git status --porcelain`: shows only TASKS.md.
+  </verification>
+</task>
+
+<task id="2" name="apply-cleanup" depends-on="1">
+  <description>Apply the candidates marked for change, in small groups, re-running the tests after each group.</description>
+  <acceptance_criteria>
+    - WHEN `bash tests/smoke-test.sh` runs after the cleanup, the suite SHALL exit 0.
+    - WHEN `bash scripts/validate-prompt.sh examples/fixtures/valid-prompt.xml` runs from skills/prompt-improver, the script SHALL exit 0, and invalid-prompt.xml SHALL exit 1.
+    - IF any file under mcp/ changed, THEN `cd mcp &amp;&amp; npm run typecheck &amp;&amp; npm test` SHALL exit 0.
+  </acceptance_criteria>
+  <verification>
+    - `bash tests/smoke-test.sh` (exit 0)
+    - `cd skills/prompt-improver &amp;&amp; bash scripts/validate-prompt.sh examples/fixtures/valid-prompt.xml; echo $?` (0) and the same with invalid-prompt.xml (1)
+    - `cd mcp &amp;&amp; npm ci &amp;&amp; npm run typecheck &amp;&amp; npm test` when mcp/ was touched
+    - `git diff --stat`: the changed files are all inside the confirmed scope
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential. Keep the candidate checklist in TASKS.md and tick each item as it lands.</strategy>
+  <constraints>
+    - Keep the Bash 3.2 and BSD-grep compatibility rules: no mapfile, no ${var,,}, no \s, \b or BRE \|.
+    - Do not assign SCRIPT_DIR in lib/settings.sh, and do not collapse the jq `== null` boolean checks into `//`.
+    - Do not add recursive find, glob search or indexing to gather-context.sh (smoke group [14]).
+    - When validate-prompt.sh or assemble-generation-prompt.sh changes, port the same change to mcp/src/validate.ts or mcp/src/assemble.ts in the same commit.
+    - Tests check correctness. Do not delete, skip or loosen smoke-test assertions to get a pass. If a test is wrong, report it instead of changing it.
+  </constraints>
+  <out-of-scope>
+    - Rewording SKILL.md, references/ or assets/library/*.json.
+    - Adding a formatter, linter or new dependency.
+    - Editing mcp/src/generated/ (gitignored, regenerated by pack.mjs).
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If a cleanup cannot be done without changing behaviour, name it once in TASKS.md, leave it as is, and continue with the remaining items. Do not invent a workaround.
+  </escape>
+</execution>
+
+<check>
+  - Re-read every changed file. Confirm there are no placeholders, half-removed functions or dangling callers.
+  - Run `bash tests/smoke-test.sh`, and `cd mcp &amp;&amp; npm run typecheck &amp;&amp; npm test` if mcp/ changed.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails. Fix those and re-run the commands above.
+  - Report each TASKS.md candidate as done / kept / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

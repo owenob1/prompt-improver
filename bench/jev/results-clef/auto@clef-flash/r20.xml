@@ -1,0 +1,98 @@
+<context>
+  <project>Pure-Bash Agent Skill repository with a TypeScript Cloudflare Worker in `mcp/` and an Astro site in `site/`. CI runs on GitHub Actions.</project>
+  <scope>GitHub Actions workflow files under `.github/workflows/` (`ci.yml` and `publish-tool.yml` exist). Any other file that references `actions/checkout` is found by search, not assumed.</scope>
+  <conventions>
+    - CLAUDE.md: installable skill content lives only under `skills/prompt-improver/`. Do not copy skill files elsewhere.
+    - CLAUDE.md: update `CHANGELOG.md` for user-facing changes.
+    - Test command from CLAUDE.md: `bash tests/smoke-test.sh`. No typecheck or build applies to workflow YAML.
+  </conventions>
+  <current-behavior>CI workflows use `actions/checkout` at a version older than v5. The exact current refs are unknown until the search in task 1.</current-behavior>
+  <desired-behavior>Every reference to `actions/checkout` that the request covers uses v5.</desired-behavior>
+</context>
+
+<done>`git grep -n -F 'actions/checkout'` shows every covered reference at v5 (or at a full commit hash commented with v5), `git diff --name-only` lists only CI configuration, and `bash tests/smoke-test.sh` exits 0.</done>
+
+<assumptions>
+  <assumption status="confirmed">The target is `actions/checkout` and the target version is v5 (source: the request).</assumption>
+  <assumption status="default" category="scope">"CI" covers every workflow file in `.github/workflows/`, not only `ci.yml`. Reason: leaving `publish-tool.yml` on an older major would leave CI inconsistent. Report each file changed.</assumption>
+  <assumption status="default" category="format">Keep each reference's existing style: a tag stays a tag (`@v5`), and a commit hash stays a full hash with a trailing `# v5` comment. Reason: the request does not ask to change the pinning policy.</assumption>
+  <assumption status="default" category="scope">No `CHANGELOG.md` entry. Reason: a CI-only bump is not user-facing. Overturn if the project logs CI changes.</assumption>
+  <assumption status="default" category="scope">Other actions, tools and runner images stay as they are. Reason: the request names only `actions/checkout`.</assumption>
+</assumptions>
+
+<research>
+  Look up before task 1, from the named source:
+  - What changed between the current `actions/checkout` major and v5: renamed or removed inputs, changed defaults, and new runtime or runner-version requirements (source: the release notes at github.com/actions/checkout/releases and the repository README).
+  - Whether the runners in use (`runs-on` values found in the workflows) meet any new minimum runner version (source: the same release notes and GitHub's runner documentation).
+  Explore the codebase:
+  - Read `.github/workflows/ci.yml` and `.github/workflows/publish-tool.yml`.
+  Record the current refs, the v5 requirements, and the source URLs with the date checked before editing.
+</research>
+
+<task id="1" name="bump-checkout" risk_level="low">
+  <description>Update every covered `actions/checkout` reference in the workflow files to v5, and adjust any inputs that v5 renames or removes.</description>
+
+  <file_references>
+    <read>.github/workflows/ci.yml, .github/workflows/publish-tool.yml</read>
+    <modify>Workflow files under .github/workflows/ that reference actions/checkout</modify>
+    <do_not_touch>Application source, tests, `mcp/`, `site/`, and `skills/` content</do_not_touch>
+  </file_references>
+
+  <approach>
+    Commit before editing:
+    - Run `git grep -n -F 'actions/checkout'` and list every occurrence, including docs and non-workflow files. Edit only the workflow references. Report any other occurrence under Found.
+    - Change the version in place on each existing line. Do not restructure jobs or reorder steps.
+  </approach>
+
+  <requirements>
+    - Each covered reference resolves to v5, in the style it already uses.
+    - Every `with:` input passed to `actions/checkout` is valid in v5. Apply renames or removals found in the release notes in the same edit.
+    - Do not widen any workflow's `permissions`, and do not add `pull_request_target` or `workflow_run` triggers.
+  </requirements>
+
+  <verification>
+    - `git grep -n -F 'actions/checkout'` shows each covered reference at v5 or at a full hash commented `# v5`.
+    - `git diff --name-only` lists only files under `.github/workflows/`.
+    - `git diff` shows only version-reference lines and any input renames required by v5.
+    - `bash tests/smoke-test.sh` exits 0.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: research, then search, then edit, then verify.</strategy>
+
+  <constraints>
+    - Do not replace a pinned reference with a floating one such as `latest`, `main` or a bare major tag, unless the existing reference was already a bare major tag.
+    - Do not delete, skip or mark as allowed-to-fail any existing job or step to make CI pass.
+    - Tests check correctness: do not delete, skip or loosen existing assertions to get a pass. If a test is wrong, report it instead of changing it.
+  </constraints>
+
+  <out-of-scope>
+    - Upgrading other actions, tool versions or runner images.
+    - Changing application source, tests, or the Jev library file `skills/prompt-improver/assets/library/ci.workflow.json`, unless the search shows it must change for the bump to be correct.
+  </out-of-scope>
+
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+
+  <escape>
+    If v5 needs changes beyond the workflow files (a newer runner image, a different runtime, or a change to the build), name them once, make the bump and every part that is not blocked, and list the rest under Blocked on me. Do not invent a workaround.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read every changed workflow file and confirm the YAML indentation and each `uses:` line are intact, with no placeholders.
+  - Re-run `git grep -n -F 'actions/checkout'` and confirm it matches the occurrence list from the approach.
+  - Run `bash tests/smoke-test.sh`. No typecheck applies to workflow YAML.
+  - Review the diff for merge-blocking problems only: file, line, why it is wrong, how to show it fails. Fix those and re-run the commands above.
+  - Report status for each requirement: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

@@ -1,0 +1,121 @@
+<context>
+  <project>Pure-Bash Agent Skill (no build step) plus `mcp/` (TypeScript Cloudflare Worker) and `site/` (Astro). CI is GitHub Actions in `.github/workflows/ci.yml` and runs on Ubuntu and macOS.</project>
+  <scope>`.github/workflows/ci.yml`, every tracked `*.sh` file (mainly `skills/prompt-improver/scripts/**`, `tests/smoke-test.sh`, `bench/jev/authoring/*.sh`), an optional root `.shellcheckrc`, and `CHANGELOG.md`.</scope>
+  <conventions>
+    - Bash 3.2 (macOS) is supported: no `mapfile`, no `${var,,}`, and `${arr[@]+"${arr[@]}"}` for arrays that may be empty under `set -u`.
+    - Use `printf '%s\n'` rather than `echo "$user_text"`, use `grep … <<<"$VAR"` rather than `echo | grep`, and use POSIX classes only. BSD grep is in CI.
+    - Do not pipe large strings into `grep -q` under `pipefail`. Use `[[ "$VAR" == *needle* ]]`.
+    - `lib/settings.sh` never assigns `SCRIPT_DIR`. `generate-prompt.sh` exit codes 0–4 are load-bearing.
+    - Smoke group `[1/8]` already runs `bash -n` over `scripts/**/*.sh`. Update `CHANGELOG.md` for user-facing changes.
+  </conventions>
+  <current-behavior>CI runs the smoke suite and the `mcp` job. No shell linter runs.</current-behavior>
+  <desired-behavior>A CI step runs shellcheck over all tracked shell scripts and fails on findings. The current tree passes it.</desired-behavior>
+</context>
+
+<done>`git ls-files -z '*.sh' | xargs -0 shellcheck` exits 0 locally, `.github/workflows/ci.yml` has a blocking shellcheck step that runs the same command, `bash tests/smoke-test.sh` exits 0, and `CHANGELOG.md` has an entry for the change.</done>
+
+<assumptions>
+  <assumption status="confirmed">The findings are fixed in this change, not deferred. (source: the request, "fix whatever it flags")</assumption>
+  <assumption status="default" category="scope">Lint every file from `git ls-files '*.sh'`, plus extensionless scripts that start with a bash shebang (for example the smoke-test `_stub`). Reason: these are the shipped scripts, and a gap would let regressions in.</assumption>
+  <assumption status="default" category="severity">Use shellcheck's default severity (style and above), with `shell=bash`. Reason: this is the user's literal ask. Fall back to `--severity=warning` only if a style-level rule would need a Bash 3.2-unsafe rewrite, and record why.</assumption>
+  <assumption status="default" category="failure handling">Findings whose fix would change behaviour, such as intentional word splitting or an intentional `$0` or `SCRIPT_DIR` pattern, get an inline `# shellcheck disable=SCxxxx  # reason` on that line, never a file-wide or global disable. Reason: this keeps behaviour identical and makes each exception reviewable.</assumption>
+</assumptions>
+
+<research>
+  Look up before task 1:
+  - Whether shellcheck is preinstalled on the current `ubuntu-latest` GitHub runner image, and at which version. (source: actions/runner-images Ubuntu readme)
+  - How to install shellcheck locally if it is missing (it is not on PATH here): `apt-get install shellcheck` or the `shellcheck-py` PyPI package via `uv`. (source: koalaman/shellcheck README)
+  Explore the codebase:
+  - Read `CLAUDE.md`, then `.github/workflows/ci.yml`, to learn the job layout and runner matrix.
+  Record the shellcheck version used locally and the one on the runner. Use the same major and minor version in both, or pin it in CI.
+</research>
+
+<task id="1" name="baseline-and-fix">
+  <description>Run shellcheck over every target script, then fix each finding without changing behaviour.</description>
+  <requirements>
+    - Save the baseline output (file, SC code, count) to a scratch file so it can go in the handoff.
+    - Fix each finding at its source. Use a per-line disable with a reason only where the fix would change behaviour or break Bash 3.2.
+    - If `source` paths cannot be followed, add a root `.shellcheckrc` with `shell=bash` and `external-sources=true`, and use `# shellcheck source=` directives as needed.
+  </requirements>
+  <acceptance_criteria>
+    - WHEN `git ls-files -z '*.sh' | xargs -0 shellcheck` is run from the repo root, it SHALL exit 0.
+    - WHEN `bash tests/smoke-test.sh` is run after the fixes, it SHALL exit 0.
+    - IF a finding is suppressed, THEN the suppression SHALL be a single-line `disable=` with a trailing reason.
+  </acceptance_criteria>
+  <examples>
+    <example>
+      <input>SC2086 on `$cmd $args`, where `args` is built to be split into words</input>
+      <output>Convert it to an array (`args=(...)`, `"${args[@]+"${args[@]}"}"`), or add a disable with the reason "intentional splitting".</output>
+      <reasoning>Quoting it blindly would pass a single argument and change behaviour. An array is the Bash 3.2-safe fix.</reasoning>
+    </example>
+    <example>
+      <input>SC2155 on `local x=$(cmd)`</input>
+      <output>Split it into `local x` followed by `x=$(cmd)`.</output>
+      <reasoning>This is behaviour-preserving, and it makes a failing `cmd` visible to `set -e`.</reasoning>
+    </example>
+    <example>
+      <input>A suggestion to use `mapfile` or `${var,,}`</input>
+      <output>Keep the Bash 3.2 form and add a disable with the reason "bash 3.2 compat".</output>
+      <reasoning>macOS Bash 3.2 support is a documented project requirement, and it outranks the lint rule.</reasoning>
+    </example>
+  </examples>
+  <verification>
+    - `git ls-files -z '*.sh' | xargs -0 shellcheck` exits 0
+    - `bash tests/smoke-test.sh` exits 0
+    - `cd skills/prompt-improver && bash scripts/validate-prompt.sh examples/fixtures/valid-prompt.xml` exits 0, and the same command with `invalid-prompt.xml` exits 1
+  </verification>
+</task>
+
+<task id="2" name="ci-step-and-changelog" depends-on="1">
+  <description>Add a blocking shellcheck step to CI and record the change.</description>
+  <requirements>
+    - Add a job or step named "shellcheck" that runs exactly the local command from task 1, from the repo root.
+    - Run it on Ubuntu only. It does not need the macOS matrix.
+    - Do not use `continue-on-error` or `|| true`, do not widen `permissions`, and do not add new triggers.
+    - Add a `CHANGELOG.md` entry noting that CI now lints shell scripts with shellcheck.
+  </requirements>
+  <acceptance_criteria>
+    - WHEN a tracked `.sh` file contains a shellcheck finding, the CI shellcheck step SHALL exit non-zero.
+    - The workflow file SHALL still parse: `python3 -c "import yaml,sys;yaml.safe_load(open('.github/workflows/ci.yml'))"` exits 0.
+  </acceptance_criteria>
+  <verification>
+    - Parse the YAML with the python3 command above and confirm it exits 0.
+    - Temporarily add `x=$y` with unquoted use to a scratch `.sh` file, run the CI command, confirm a non-zero exit, then delete the scratch file.
+    - `git diff --name-only` lists only `.github/workflows/ci.yml`, `CHANGELOG.md`, the optional `.shellcheckrc`, and `.sh` files.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Run sequentially. Task 2 only lands once the tree is clean, so CI does not go red.</strategy>
+  <constraints>
+    - Shell fixes are lint fixes only. Do not refactor logic, rename functions, change exit codes, or change output text. Smoke tests compare that output.
+    - Every fix stays Bash 3.2-compatible and BSD-grep-compatible, because CI runs macOS too.
+    - Tests check correctness. Do not delete, skip or loosen smoke-test assertions, and do not mark existing jobs as allowed-to-fail. If a test is wrong, report it.
+    - Do not edit generated `mcp/src/generated/` or anything outside the repo. Leave the `plugins/` symlink untouched.
+  </constraints>
+  <out-of-scope>
+    - Upgrading other actions or runner images, and adding other linters (shfmt, actionlint).
+    - Lint changes to TypeScript or Astro code.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If a finding cannot be fixed without changing behaviour or breaking Bash 3.2, suppress it on that line with a reason, list it in the report, and continue. Do not rewrite surrounding logic to dodge the rule.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read every changed file and confirm that no logic was altered beyond the lint fixes and that every disable carries a reason.
+  - Run `git ls-files -z '*.sh' | xargs -0 shellcheck` and `bash tests/smoke-test.sh`.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails. Fix those and re-run the commands above.
+  - Report status for each requirement (done / partial / skipped), the baseline findings by SC code and count, and every suppression.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

@@ -1,0 +1,135 @@
+<context>
+  <project>Repository at the working directory is prompt-improver: a pure-Bash Agent Skill under `skills/prompt-improver/`, plus `mcp/` (a stateless TypeScript Cloudflare Worker that calls no model and stores no user data) and `site/` (an Astro + shadcn/ui info page). The project context shows no database, ORM, users table or migrations directory.</project>
+  <scope>A database migration that deletes inactive user accounts older than two years, in whichever application owns the user accounts. That application is not identified in the project context.</scope>
+  <conventions>
+    - Update `CHANGELOG.md` for user-facing changes (source: CLAUDE.md).
+    - Test command for this repo: `bash tests/smoke-test.sh`. MCP package: `cd mcp && npm ci && npm run typecheck && npm test` (source: CLAUDE.md).
+  </conventions>
+  <current-behavior>Inactive accounts are kept indefinitely.</current-behavior>
+  <desired-behavior>One migration removes user accounts that match an agreed inactivity rule and are older than two years, together with their dependent rows, without touching active accounts.</desired-behavior>
+</context>
+
+<done>A reviewed migration file exists in the user-owning project's migrations directory, its dry run prints the count of matching accounts against a non-production database, applying it there removes exactly that count, and the project's test suite exits 0.</done>
+
+<assumptions>
+  <assumption status="ask" category="scope">Which project and database own the user accounts? This repository has no users table or migrations. Likely: a separate application repository, or a new store you plan to add to `mcp/`.</assumption>
+  <assumption status="ask" category="terminology">What makes an account "inactive", and what does "older than two years" measure? Likely: no login in the last 2 years (`last_login_at`, NULL counted as never), or account created more than 2 years ago with no login since.</assumption>
+  <assumption status="ask" category="atomicity">Hard delete or soft delete / anonymise? Likely: hard delete with cascade to owned rows, or set `deleted_at` and scrub personal fields so billing and audit records keep their foreign keys.</assumption>
+  <assumption status="default" category="ranges">The cutoff is computed in the database at run time as `now() - interval '2 years'` (UTC), not a hardcoded date. Reason: the migration may run long after it is written.</assumption>
+  <assumption status="default" category="collection">Admin, service and system accounts are excluded even when they match the rule. Reason: deleting them breaks the application and cannot be undone by a down migration.</assumption>
+  <assumption status="default" category="failure">The migration runs in one transaction, or in batches of 1,000 rows per transaction when the matching count exceeds 10,000. Reason: a single huge delete locks the table; partial batches still leave a consistent state.</assumption>
+  <assumption status="default" category="failure">The down migration cannot restore deleted rows; it raises an explicit irreversible-migration error. Reason: recovery is from the backup taken before running, not from code.</assumption>
+</assumptions>
+
+<research>
+  Explore the target codebase, cheapest first, stopping once the files are known:
+  - Read `AGENTS.md`, `CLAUDE.md` and any nested instruction files for migration rules.
+  - One batch of searches: `git grep -n -i -E "create_table|createTable|CREATE TABLE" -- '*users*' '*migrat*'`, `git ls-files | grep -i -E "migrat|schema"`.
+  - Identify: the migration tool and its command, the users table and its timestamp columns, every table with a foreign key to users and its ON DELETE behaviour, and the last existing migration to copy its file naming.
+  Look up from the official docs of the migration tool found above:
+  - How it marks a migration irreversible and how it runs a migration inside or outside a transaction.
+  Record the tool, its version and the doc URLs before task 1 starts.
+</research>
+
+<task id="1" name="map-user-data">
+  <description>Produce the list of tables and columns the deletion touches, before writing any migration.</description>
+  <requirements>
+    - List the users table, the columns used for the inactivity rule, and every table referencing users with its ON DELETE rule (CASCADE, RESTRICT, SET NULL, none).
+    - Mark tables that must be kept for legal, billing or audit reasons as candidates for anonymisation instead of deletion.
+  </requirements>
+  <verification>
+    - Run the research `git grep` commands and confirm every table found appears in the list.
+  </verification>
+  <risk_level>low</risk_level>
+</task>
+
+<task id="2" name="write-migration" depends-on="1">
+  <description>Write the migration with a dry-run count, the agreed inactivity rule and explicit handling of dependent rows.</description>
+  <acceptance_criteria>
+    - WHEN the dry-run query runs, the migration SHALL print the number of matching accounts and delete nothing.
+    - WHEN applied, the migration SHALL delete exactly the accounts matching the agreed rule and older than `now() - interval '2 years'`.
+    - The migration SHALL leave every account with activity inside the last two years in place.
+    - The migration SHALL leave admin, service and system accounts in place.
+    - IF a dependent table has a RESTRICT foreign key, THEN the migration SHALL delete or anonymise those rows first, in the same transaction or batch.
+    - WHEN the down migration runs, it SHALL fail with an explicit irreversible-migration error instead of silently succeeding.
+  </acceptance_criteria>
+  <examples>
+    <example>
+      <input>Account created 2021-03-01, last login 2022-01-10, role user, run date 2026-12-20</input>
+      <output>Deleted</output>
+      <reasoning>Older than two years by both measures and not a protected role.</reasoning>
+    </example>
+    <example>
+      <input>Account created 2020-06-01, last login 2026-05-02</input>
+      <output>Kept</output>
+      <reasoning>Old account but active within two years; age of the account alone does not make it inactive.</reasoning>
+    </example>
+    <example>
+      <input>Account created 2019-01-01, last login NULL, role service</input>
+      <output>Kept</output>
+      <reasoning>NULL login counts as never logged in, but service accounts are excluded regardless of activity.</reasoning>
+    </example>
+  </examples>
+  <references>
+    - Follow the file naming and structure of the most recent existing migration found in research.
+  </references>
+  <verification>
+    - Run the dry-run query against a local or staging database seeded with the three example accounts; confirm the count is 1.
+    - Apply the migration there with the project's migration command; confirm the user count fell by exactly 1 and the two kept accounts still exist.
+    - Run the down migration; confirm it exits non-zero with the irreversible error.
+    - Run the project's test suite; confirm exit 0.
+  </verification>
+  <risk_level>high</risk_level>
+</task>
+
+<task id="3" name="changelog" depends-on="2">
+  <description>Record the data-retention change.</description>
+  <requirements>
+    - Add an entry to the project's `CHANGELOG.md` stating the inactivity rule, the two-year cutoff, and that the deletion is irreversible.
+  </requirements>
+  <verification>
+    - `git diff CHANGELOG.md` shows the new entry.
+  </verification>
+  <risk_level>low</risk_level>
+</task>
+
+<risk_assessment>
+  Deleting user accounts is irreversible and wide. The executor writes and tests the migration on local or staging data only. Running it against production is a separate, user-confirmed step after a verified backup.
+</risk_assessment>
+
+<execution>
+  <strategy>Sequential: 1, then 2, then 3. Plan mode: present the plan and the migration draft for approval before writing files.</strategy>
+  <constraints>
+    - CRITICAL: Never run this migration, or any DELETE, against a production database. A wrong inactivity rule deletes real customers' data with no undo.
+    - Base the cutoff on database time, not the application clock or a literal date.
+    - Do not rely on ON DELETE CASCADE that research did not confirm; handle each dependent table explicitly.
+    - Do not add the migration to this prompt-improver repository unless the user says the user store lives here.
+    - Tests check correctness: implement the general logic, and do not delete, skip or loosen existing assertions to get a pass; if a test is wrong, report it instead of changing it.
+  </constraints>
+  <out-of-scope>
+    - Scheduled or recurring cleanup jobs.
+    - Emailing users before deletion.
+    - Changing the users schema beyond what the migration needs.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If the working repository has no users table or migration tool, name that once, finish the plan and migration draft against the questions in assumptions, and do not invent a schema or a migration framework.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read every changed file — confirm no placeholders, hardcoded cutoff dates or commented-out deletes.
+  - Run the project's typecheck and test commands found in research.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails.
+  - Report status for each acceptance criterion: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

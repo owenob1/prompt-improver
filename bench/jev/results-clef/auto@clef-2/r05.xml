@@ -1,0 +1,129 @@
+<context>
+  <project>A pure-Bash Agent Skill (no build step, no package manager, no compiled code), plus `mcp/`, a TypeScript Cloudflare Worker that serves the skill's rules over MCP, and `site/`, the Astro + shadcn/ui info page that worker serves at `/`. It takes a vague coding request and rewrites it into a structured XML spec by shelling out to a *separate* coding CLI (`claude`, `grok`, `codex`, `gemini`, …) headlessly, then hands the result back to the host agent to execute.</project>
+  <scope>
+    - `skills/prompt-improver/scripts/gather-context.sh` (the file to change)
+    - `CHANGELOG.md`
+    - `skills/prompt-improver/scripts/smoke-test.sh`
+  </scope>
+  <current-behavior>`skills/prompt-improver/scripts/gather-context.sh`: deterministic project context for prompt enrichment. Reported symptom: gather-context.sh fails in a directory with no git repo.</current-behavior>
+  <desired-behavior>After the fix, `gather-context.sh` no longer shows the reported symptom for the input that triggered it, and produces the result that its usage text, documentation or tests describe. After the fix, degrade gracefully. Inputs that work correctly today produce exactly the same output, side effects and exit status after the fix.</desired-behavior>
+  <conventions>
+    - Group `[1/8]` of the skill smoke test runs `bash -n` over every `scripts/**/*.sh`, so syntax errors are caught without a separate lint step. There is no typecheck, formatter, or linter.
+    - `generation.forbid_agent_codebase_search` (default true) forbids the generator from grepping or globbing; repo facts come only from `gather-context.sh`, which is strictly fixed-path probes plus git metadata — no recursive `find`, no glob search, no index.
+    - Smoke group `[14]` fails if an explorer creeps back in. This keeps context reproducible for a given tree.
+    - Bash 3.2 (macOS) is supported.
+    - The repo index in `compile/candidates.sh` (`git ls-files`, `git grep -F`) is allowed on the fast path only; `gather-context.sh` stays fixed-path.
+    - Update `CHANGELOG.md` for user-facing changes.
+  </conventions>
+  <user-request>
+    gather-context.sh fails in a directory with no git repo, make it degrade gracefully
+  </user-request>
+</context>
+
+<done>After the fix, `gather-context.sh` no longer shows the reported symptom for the input that triggered it, and produces the result that its usage text, documentation or tests describe.</done>
+
+<task id="1" name="fix-gather-context">
+  <description>Find and fix the root cause of the reported defect in `skills/prompt-improver/scripts/gather-context.sh`, so the symptom no longer occurs and inputs that already work behave exactly as today. Reported symptom: gather-context.sh fails in a directory with no git repo.</description>
+
+  <approach>
+    Commit before editing:
+    - Before editing, reproduce the symptom: find the smallest invocation (command, input or function call) that shows it, and record the actual output, error text and exit status.
+    - Write down the expected output for the reproduction next to the actual output, then step through `skills/prompt-improver/scripts/gather-context.sh` to the first point where the computed value differs from what the expected output needs.
+    - Fix the first line whose behaviour is wrong (the root cause), not the place where the symptom becomes visible. State the root cause in one sentence before editing.
+    - Search `skills/prompt-improver/scripts/gather-context.sh` for the same construct as the root cause (other uses of the same variable, call or pattern) and list every occurrence with the same defect; fix each one or record why it is left alone.
+    - Add the reproduction as a regression case in `skills/prompt-improver/scripts/smoke-test.sh` before fixing, and confirm it fails against the unchanged code.
+  </approach>
+
+  <requirements>
+    <group name="behaviour">
+      - The recorded reproduction no longer shows the reported symptom when run against the fixed `skills/prompt-improver/scripts/gather-context.sh`.
+      - The reproduction no longer shows the symptom: gather-context.sh fails in a directory with no git repo.
+    </group>
+    <group name="compatibility">
+      - Output, side effects and exit status for inputs that do not trigger the defect are unchanged.
+      - The interface of `gather-context.sh` (arguments, options, function signatures, return values) stays the same, unless the defect is in the interface itself.
+    </group>
+    <group name="errors">
+      - The input that triggers the defect is valid: the fix processes it correctly and does not reject, skip or truncate it to avoid the failure.
+      - The fix does not hide errors: no catch-all exception handler, ignored exit status or silenced stderr is added around the failing code.
+    </group>
+  </requirements>
+
+  <examples>
+    <example>
+      <input>the smallest input that reproduces the reported defect</input>
+      <output>the correct result, as stated in the request or described by the code's usage text, documentation or tests, with no trace of the reported symptom</output>
+      <reasoning>This is the reported case; the fix is judged first on it.</reasoning>
+    </example>
+    <example>
+      <input>an input that worked correctly before the change</input>
+      <output>the same output, side effects and exit status as before the fix</output>
+      <reasoning>A fix that changes working behaviour trades one defect for another.</reasoning>
+    </example>
+    <example>
+      <input>a different input that takes the same code path as the reproduction (another value of the same kind, or the same value in another position)</input>
+      <output>also correct, without a special case for the reported value</output>
+      <reasoning>Fixing the root cause covers the whole class of inputs; special-casing the reported value leaves the rest broken.</reasoning>
+    </example>
+  </examples>
+
+  <verification>
+    - Re-run the reproduction recorded before the fix: the symptom no longer occurs, and the output and exit status match the expected result.
+    - Run `gather-context.sh` on one input that worked before the fix, before and after the change: output and exit status are identical (compare them with `diff`, expect no differences).
+    - `git diff --stat` lists `skills/prompt-improver/scripts/gather-context.sh` and only the companion test and changelog files, nothing else.
+    - With only the fix reverted (`git stash push -- skills/prompt-improver/scripts/gather-context.sh`), `bash skills/prompt-improver/scripts/smoke-test.sh` fails on the new regression case; after `git stash pop` it passes.
+    - `bash skills/prompt-improver/scripts/smoke-test.sh` passes, including the new regression case.
+    - `bash -n skills/prompt-improver/scripts/gather-context.sh` succeeds.
+    - `npm run typecheck` succeeds.
+  </verification>
+</task>
+
+<task id="2" name="regression-coverage-and-changelog" depends-on="1">
+  <description>Record the change where the project keeps its tests and history.</description>
+  <requirements>
+    - In `skills/prompt-improver/scripts/smoke-test.sh`: Add a regression case that runs the reproduction input and asserts the corrected result; name it after the symptom, not after the fix.
+    - In `CHANGELOG.md`: Add a Fixed entry describing the symptom users saw and which inputs it affected.
+  </requirements>
+  <verification>
+    - `bash skills/prompt-improver/scripts/smoke-test.sh` passes.
+    - `git diff --name-only` lists `CHANGELOG.md` and `skills/prompt-improver/scripts/smoke-test.sh`.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: task 2 depends on task 1.</strategy>
+  <constraints>
+    - Callers of `gather-context.sh` (`skills/prompt-improver/scripts/generate-prompt.sh`) keep working unchanged; do not edit them to fit the fix.
+    - Change only what the fix needs: no refactoring, renaming or reformatting of unrelated code in `skills/prompt-improver/scripts/gather-context.sh`.
+    - Do not add new dependencies to fix this defect.
+  </constraints>
+  <out-of-scope>
+    - New options, features or behaviour beyond correcting the reported defect.
+    - Performance work and unrelated defects found along the way; list them in the final summary instead of fixing them.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If the request is ambiguous, contradicts what the code shows, or the fix would change behaviour for inputs that work today, stop and ask rather than guessing or working around it.
+    If the symptom cannot be reproduced with the current code, stop and report what was tried (commands, inputs, environment) instead of changing code on speculation.
+    If the root cause is in a dependency, the runtime or a file other than `skills/prompt-improver/scripts/gather-context.sh`, report where it is and ask before changing that code or adding a workaround in `skills/prompt-improver/scripts/gather-context.sh`.
+    If an existing test asserts the current wrong behaviour, or other code relies on it, list them and ask before changing that behaviour; do not edit test expectations to make them pass.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read the diff of `skills/prompt-improver/scripts/gather-context.sh`: every changed line serves the fix, every occurrence listed in the approach is fixed or has a recorded reason, and no error is silenced or input rejected to hide the symptom.
+  - Re-read every changed file and confirm each project rule listed under conventions still holds.
+  - Run `bash skills/prompt-improver/scripts/smoke-test.sh` and confirm it passes.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails. Fix those and re-run the commands above.
+  - Compare the result against every point in the user request; report done / partial / skipped for each requirement.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

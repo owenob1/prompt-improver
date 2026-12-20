@@ -1,0 +1,114 @@
+<context>
+  <project>Working directory is the prompt-improver repository: a pure-Bash Agent Skill, a stateless TypeScript Cloudflare Worker in `mcp/` that "calls no model" and keeps no user store, and an Astro info page in `site/` (source: CLAUDE.md). The deterministic context shows no database, ORM, migration tool, or user-account table.</project>
+  <scope>A data migration that permanently deletes user accounts. The target codebase, its database engine, and its migration framework are not in the gathered context.</scope>
+  <desired-behavior>A reviewed, reversible-in-test migration removes user accounts that meet an agreed "inactive for more than two years" rule, and leaves every other account and its related data unchanged.</desired-behavior>
+</context>
+
+<done>A migration file exists in the target project's migration directory, deletes exactly the rows matched by the confirmed inactivity rule on a seeded test database (verified by before/after counts), the project's test suite exits 0, and nothing has been run against a shared or production database.</done>
+
+<assumptions>
+  <assumption status="ask" category="scope">Which repository and database hold the user accounts? This repository has no user table. Likely: a separate app repo (name it) or a database reached from this Worker that is not yet in the code.</assumption>
+  <assumption status="ask" category="terminology">What makes an account "inactive older than two years"? Likely: last login (or last activity) more than 730 days before the migration runs, or account created more than two years ago with no login since.</assumption>
+  <assumption status="ask" category="atomicity">Hard delete the rows, or soft delete / anonymise them first? Likely: hard delete with related rows removed by cascade, or soft delete (set deleted_at) with a later purge.</assumption>
+  <assumption status="default" category="ranges">The cutoff is computed at run time as now minus 2 calendar years in UTC, and an account whose last activity is NULL counts as inactive only when its creation date is also past the cutoff. Reason: a NULL-activity account created yesterday is not inactive.</assumption>
+  <assumption status="default" category="failure-handling">The migration runs in a single transaction where the engine allows it, or in batches of 1,000 rows with each batch committed, when the table is too large for one transaction. Reason: a half-applied delete must not leave orphaned related rows.</assumption>
+  <assumption status="default" category="scope">Admin, service, and system accounts are excluded, whatever their activity. Reason: deleting them can lock operators out.</assumption>
+</assumptions>
+
+<research>
+  Explore the target codebase, in tiers:
+  - Read its agent instruction files (`CLAUDE.md`, `AGENTS.md`) and package manifest for the database, ORM, and migration tool and their commands.
+  - In one batch of searches, find: the users table definition, every foreign key or relation that references it, the column that records last activity or login, and one existing migration to copy the format from.
+  Look up, from official docs for the migration tool found:
+  - Whether a data migration needs a down/rollback step, and how the tool runs migrations against a local or test database only.
+  Record the tool, its version, and the source URL before task 1.
+</research>
+
+<task id="1" name="map-user-data">
+  <description>Find every table and external reference that depends on a user row, and decide how each is handled on delete.</description>
+  <requirements>
+    - List each dependent table with its relation (cascade, set null, restrict, or none).
+    - Flag any reference without a cascade that would block the delete or leave orphans.
+    - Note user data held outside the database (object storage, auth provider, search index), which this migration will not remove.
+  </requirements>
+  <verification>
+    - Run the tool's schema dump or inspect command and confirm every table named in the list appears in its output with the stated relation.
+  </verification>
+</task>
+
+<task id="2" name="write-migration" depends-on="1">
+  <description>Write the migration using the confirmed inactivity rule and delete mode.</description>
+  <approach>
+    Commit before editing:
+    - Selection: one shared WHERE clause (or query-builder function) used by both the count and the delete, so they cannot drift apart. The rejected alternative is a hardcoded list of IDs, which is stale by the time the migration runs.
+    - Dependents: delete or null dependent rows explicitly in the same transaction where the schema has no cascade. Schema changes to add cascades are not made here.
+  </approach>
+  <acceptance_criteria>
+    - WHEN the migration runs, it SHALL delete every account that matches the confirmed inactivity rule and is older than the cutoff.
+    - WHEN the migration runs, it SHALL leave every account active within the last two years unchanged, along with every admin, service, and system account.
+    - WHEN the migration runs, it SHALL log the number of matched rows before deleting them.
+    - IF any statement fails, THEN the migration SHALL roll back the current transaction or batch and exit non-zero.
+    - WHEN the migration runs, it SHALL leave zero orphaned rows in the dependent tables listed in task 1.
+  </acceptance_criteria>
+  <examples>
+    <example>
+      <input>last_login 2023-06-01, created 2021-01-01, role user; run date 2026-12-20</input>
+      <output>Deleted</output>
+      <reasoning>Last activity is more than two years before the run date, and the role is not exempt.</reasoning>
+    </example>
+    <example>
+      <input>last_login 2025-11-30, created 2019-01-01</input>
+      <output>Kept</output>
+      <reasoning>The account is old, but it was active within two years. Age alone does not make it inactive.</reasoning>
+    </example>
+    <example>
+      <input>last_login NULL, created 2026-10-01</input>
+      <output>Kept</output>
+      <reasoning>It has never logged in, but it was created after the cutoff.</reasoning>
+    </example>
+    <example>
+      <input>last_login 2020-01-01, role admin</input>
+      <output>Kept</output>
+      <reasoning>Privileged accounts are exempt.</reasoning>
+    </example>
+  </examples>
+  <verification>
+    - Seed a local test database with the four example rows plus one dependent row for each. Run the migration with the tool's local or test command. Confirm only the first account and its dependents are gone, and that the logged count equals 1.
+    - Run the project's test command and confirm it exits 0.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential. Task 2 depends on the relation map from task 1.</strategy>
+  <constraints>
+    - CRITICAL: Run the migration only against a local or disposable test database. Running it against shared, staging, or production data permanently destroys user records that cannot be recovered without a backup.
+    - Write the migration file, but do not apply it through any deploy pipeline or remote connection.
+    - Do not change the users schema or add cascades in this migration.
+    - Tests check correctness. Implement the general logic, and do not delete, skip, or loosen existing assertions to get a pass. If a test is wrong, report it instead.
+  </constraints>
+  <out-of-scope>
+    - Deleting user data held outside the database, and notification emails to affected users. List these under Found instead.
+    - A recurring cleanup job. This is a one-off migration.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop and ask the user while any "ask" assumption is unanswered, and before any command that connects to a non-local database.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If the target repository has no user table or migration tool, name that once and report what was found. Do not create a migration framework or a users table to make the task fit.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read the migration file and confirm that the selection clause, the exemptions, the dependent-row handling, and the rollback on error are all present, with no placeholders.
+  - Run the project's test command, and re-run the seeded local check.
+  - Review the diff for merge-blocking problems only: file, line, why it is wrong, and how to show it fails.
+  - Report status (done / partial / skipped) for each acceptance criterion.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

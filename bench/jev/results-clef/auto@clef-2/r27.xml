@@ -1,0 +1,102 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill under `skills/prompt-improver/`. It shells out headlessly to a separate generator CLI (`claude`, `codex`, `grok`, `gemini` and multi-provider CLIs such as `cursor`) and expects that generator to stay read-only. There is no build step; `mcp/` is a separate TypeScript Worker that calls no model.</project>
+  <scope>Read-only analysis of the generator backends: `skills/prompt-improver/scripts/backends/*.sh`, the shared `lib/backend-common.sh`, the backend tables in `config/runtime-defaults.json` (`supported_backends`, `backend_commands`, `backend_model_flags`, `backend_binaries`), the matching Bash fallbacks in `lib/settings.sh`, and the dispatch in `scripts/generate-prompt.sh`. Locate `lib/` and `config/` under `skills/prompt-improver/` before reading.</scope>
+  <conventions>
+    - CLAUDE.md: "Generators must stay read-only: every script disables tools or avoids auto-approval where the CLI allows it."
+    - `lib/backend-common.sh` owns the per-attempt timeout, the 120 KB argv cap with stdin/file fallbacks, closed stdin, and exit-code mapping.
+    - `backend_invocation`: `scripts` (default) runs `scripts/backends/<name>.sh`; `commands` renders the `backend_commands` template; `auto` uses the template only when the user overrode it. User-overridden templates can drop any read-only flags.
+    - The generation prompt itself also forbids tool use (`generation.forbid_agent_codebase_search`, the "STRICT IMPROVEMENT-ONLY MODE" text). That is an instruction, not enforcement.
+    - Smoke groups `[19]`–`[24]` run every backend script against stub CLIs.
+  </conventions>
+</context>
+
+<done>The user has a per-backend table showing whether that backend runs read-only, the exact flag, setting, or code line that enforces it in each invocation mode, and the gaps. Every claim cites `file:line`, and no file in the repository changed.</done>
+
+<assumptions>
+  <assumption status="default" category="terminology">"Fully read-only" means the generator process cannot write files or run mutating shell commands, enforced by the CLI itself (sandbox, tools disabled, or approval refused under closed stdin). A prompt instruction alone does not count. Reason: prompt text is advisory, and the question asks how read-only is enforced.</assumption>
+  <assumption status="default" category="scope">Cover every entry in `supported_backends`, under both `scripts` and the shipped `commands` templates. Reason: the two paths can differ, and the shipped templates are reachable with `backend_invocation: commands`.</assumption>
+  <assumption status="default" category="output-format">Answer in chat as a table plus a short gaps list. Do not write a document file. Reason: the question is a question, not a request for docs.</assumption>
+  <assumption status="default" category="failure-handling">When a flag's effect depends on CLI behaviour outside the repo, mark the row "enforced per vendor docs (unverified locally)" rather than "enforced". Reason: the stub CLIs in the smoke tests cannot show what the real CLI does.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase (tier 1, then one batch of targeted searches):
+  - Read CLAUDE.md and AGENTS.md (already summarised above) and `CHANGELOG.md` entries that mention read-only, sandbox, tools, or approval.
+  - List `skills/prompt-improver/scripts/backends/` and read every script, plus `lib/backend-common.sh`.
+  - Run `rg -n -i 'read-only|readonly|sandbox|allowedTools|disallowed|approval|approve|permission|tools|yolo|--force' skills/prompt-improver/scripts skills/prompt-improver/config` and stop once each backend's enforcement lines are found.
+  - Read `backend_commands`, `backend_model_flags`, `backend_binaries` and `supported_backends` with `jq` from `config/runtime-defaults.json`, and the matching Bash fallbacks in `lib/settings.sh`.
+  - Read the smoke groups `[19]`–`[24]` in `skills/prompt-improver/scripts/smoke-test.sh` to see whether any assertion checks the read-only flags.
+  Look up, from each vendor's official CLI documentation or `--help` output of an installed CLI:
+  - What each read-only flag found in the scripts actually does in the current release (for example sandbox mode, tool allow/deny lists, approval policy in non-interactive mode).
+  Record the source URL or the `--help` command and the date checked for each.
+</research>
+
+<task id="1" name="map-backend-read-only-enforcement">
+  <description>For each supported backend, find and classify the mechanism that keeps the headless generator read-only, under both invocation modes.</description>
+
+  <examples>
+    <example>
+      <input>A backend script passes a flag that puts the CLI in a read-only sandbox, and the shipped `backend_commands` template carries the same flag.</input>
+      <output>Class: enforced (CLI sandbox), both modes. Cite the script line and the template key.</output>
+      <reasoning>The CLI itself refuses writes, so the guarantee does not depend on the model obeying the prompt.</reasoning>
+    </example>
+    <example>
+      <input>A backend script passes no tool or sandbox flag and relies on closed stdin so that any approval prompt fails.</input>
+      <output>Class: approval refused (closed stdin), best effort. Note whether the CLI could auto-approve some tools without a prompt.</output>
+      <reasoning>Closed stdin blocks interactive approval but not tools the CLI auto-approves by default, so this is weaker than a sandbox and must be labelled separately.</reasoning>
+    </example>
+    <example>
+      <input>The script disables tools, but the `commands` template for the same backend omits that flag.</input>
+      <output>Class: enforced in `scripts` mode only; gap in `commands` mode.</output>
+      <reasoning>The mode decides which command line runs, so the two must be classified separately. A user-overridden template is out of the repo's control and goes in the gaps list.</reasoning>
+    </example>
+  </examples>
+
+  <requirements>
+    - One row per entry in `supported_backends`. Columns: backend, `scripts` mode mechanism, `commands` template mechanism, class (enforced / best effort / none), evidence (`file:line`), vendor-doc confirmation.
+    - Cover the shared layer separately: what `lib/backend-common.sh` contributes (closed stdin, timeout, `hang_ok` in `grok.sh`), and say plainly that it does not by itself prevent writes if that is what the code shows.
+    - Cover the fallback cascade: a fallback CLI runs through the same script or template, so state whether read-only holds on fallback.
+    - List gaps: backends with best effort or none, template overrides, and any read-only flags no smoke assertion checks.
+  </requirements>
+
+  <verification>
+    - `ls skills/prompt-improver/scripts/backends/` and confirm the table has one row per backend script that appears in `supported_backends`.
+    - `jq '.supported_backends, .backend_commands' skills/prompt-improver/config/runtime-defaults.json` and confirm each template's flags match the `commands` column.
+    - For each cited `file:line`, re-open the line and confirm it contains the flag or code quoted.
+    - `git status --porcelain` prints nothing.
+  </verification>
+</task>
+
+<execution>
+  <constraints>
+    - This is a question, not a change. Do not edit scripts, config, tests, or CHANGELOG.md, even to fix a gap you find; report it instead.
+    - Do not run any real generator CLI with a prompt to test write access. `--help` and `--version` are fine.
+    - Separate what the repo enforces from what the prompt text asks for. Do not count the "STRICT IMPROVEMENT-ONLY MODE" instruction as enforcement.
+    - Quote flags verbatim from the files; do not paraphrase them into a different flag name.
+  </constraints>
+  <out-of-scope>
+    - The `mcp/` Worker (it calls no model) and the Jev fast path, except to note whether `compile/gapfill.sh` invokes a backend through the same scripts.
+    - Proposing or implementing new read-only flags.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If a backend's CLI documentation cannot be found or contradicts the script's comment, name it once, mark that row unverified, and continue with the other backends. Do not guess what the flag does.
+  </escape>
+</execution>
+
+<check>
+  Before reporting:
+  - Confirm no files were changed: `git status --porcelain` is empty.
+  - Re-check every `file:line` citation against the file.
+  - Confirm each `supported_backends` entry has a row and each row has a class.
+  - Report status for each requirement in task 1: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed: none
+    Found: the table and the gaps list
+    Unconfirmed: rows whose flag behaviour was not confirmed in vendor docs, with where you looked
+</check>

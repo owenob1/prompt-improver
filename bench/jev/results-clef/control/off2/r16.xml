@@ -1,0 +1,4 @@
+HOST_BOUNCE:RATE_LIMITED
+tried: claude/opus 
+failure_kind: rate_limit
+raw_request: Increase test coverage for the invoice calculator to cover discounts and tax rounding

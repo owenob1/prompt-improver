@@ -1,0 +1,17 @@
+fast-path: jev L1 2161ms, prior cache, L1b 1100ms — triage=rough cell=cli-flag.diagnostic fit=true target=skills/prompt-improver/scripts/gather-context.sh multi=0.0172 clarity=1.6136 risk=0.2141 complexity=1.016
+fast-path: compiled cli-flag.diagnostic: 36/45 items, 9 dropped by guards or slots; gaps=0 valid=true warnings=4
+fast-path: tier A: compiled from cli-flag.diagnostic in 2549ms (L0 154ms, Jev 2201ms)
+PASS: task blocks found (2)
+PASS: all tasks have verification (2/2)
+PASS: check block present
+PASS: typecheck/static-analysis command found
+PASS: escape clause present
+PASS: done line present
+PASS: stops block present
+WARN: no <assumptions> block — list the gaps the request leaves open, each confirmed, default or ask
+WARN: spec runs tests but does not protect them — say tests may not be skipped, loosened or special-cased to get a pass
+PASS: check block re-reads changed files
+WARN: prompt exceeds 120 lines (125) without phasing
+WARN: UI-related task missing visual verification requirement
+
+VALIDATION: PASS (4 warning(s))

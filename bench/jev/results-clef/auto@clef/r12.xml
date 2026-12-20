@@ -1,0 +1,113 @@
+<context>
+  <project>Pure-Bash Agent Skill (no build step). Bash 3.2 (macOS) and Linux are both supported. jq is optional.</project>
+  <scope>skills/prompt-improver/scripts/lib/settings.sh, split into lib/settings.sh and a new lib/routing.sh. Known callers are scripts/assemble-generation-prompt.sh, scripts/generate-prompt.sh and scripts/smoke-test.sh. CLAUDE.md names functions "in lib/settings.sh".</scope>
+  <conventions>
+    - lib/settings.sh never assigns SCRIPT_DIR. It uses _PI_* names for its own paths, and smoke group [2/8] asserts this. routing.sh follows the same rule.
+    - Every table lookup has a Bash fallback for when jq is absent. Smoke groups [9]–[11] check that each table in config/runtime-defaults.json matches its fallback.
+    - Bash 3.2: no mapfile, no ${var,,}, and empty arrays are expanded as ${arr[@]+"${arr[@]}"}. Use printf '%s\n', not echo. Use POSIX grep classes.
+    - jq `//` treats false as missing. Keep the explicit `== null` checks.
+    - plugins/prompt-improver/skills/prompt-improver is a symlink to the skill, so new files appear there automatically.
+  </conventions>
+  <current-behavior>One file holds settings loading (four merge layers plus PROMPT_IMPROVER_* env overrides in load_settings) and routing logic: model normalisation and aliases, fallback chains, backend inference, supported backends, host CLI detection, and limit classification (is_account_limit_failure, is_model_retryable_failure, is_rate_limit_message_only).</current-behavior>
+  <desired-behavior>The same functions and globals live in two files. Every command, output and exit code is the same as before.</desired-behavior>
+</context>
+
+<done>lib/routing.sh holds the routing functions verbatim. lib/settings.sh holds the settings loader and sources routing.sh. `bash tests/smoke-test.sh` gives the same pass/fail lines as the baseline. A sourced-function and settings dump is byte-identical before and after the change.</done>
+
+<assumptions>
+  <assumption status="confirmed">No behaviour change. Moved code is copied verbatim. (source: the request)</assumption>
+  <assumption status="default" category="scope">routing.sh gets these: model id normalisation, aliases, fallback chains, backend inference, default models per backend, supported backends, host and parent-process detection, limit classification, and the _PI_BUILTIN_* tables they read. settings.sh keeps these: path setup, the merge layers, load_settings, env overrides and pi_is_safe_model_id. Reason: limit classification only drives the cascade, so it belongs with routing. Moving a function later is cheap.</assumption>
+  <assumption status="default" category="scope">routing.sh is not a supported standalone entry point. It assumes settings.sh has already been sourced. Reason: its lookups read the merged settings.</assumption>
+  <assumption status="default" category="scope">No CHANGELOG entry. Reason: this is an internal refactor, and CLAUDE.md asks for entries on user-facing changes only.</assumption>
+</assumptions>
+
+<task id="1" name="baseline-and-inventory">
+  <description>Record behaviour and references before editing anything.</description>
+  <requirements>
+    - Save the output of `bash tests/smoke-test.sh` to /tmp/pi-before-smoke.txt.
+    - Save a dump to /tmp/pi-before-dump.txt by running this from skills/prompt-improver: `bash -c 'source scripts/lib/settings.sh; load_settings; declare -F; set | grep -E "^_?PI_|^PROMPT_IMPROVER_"'`
+    - Run the same dump under a PATH without jq and save it to /tmp/pi-before-dump-nojq.txt.
+    - Save the function list to /tmp/pi-before-funcs.txt with `grep -nE '^[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(\)' scripts/lib/settings.sh`.
+    - Run `git grep -nF -- 'settings.sh'` and `git grep -nE 'is_account_limit_failure|_builtin_normalize_model_id|get_model_fallback_chain|infer_backend_for_model'` across code, tests, docs, mcp/ and .github/. Record each hit as either "must change" or "unrelated".
+    - Write down the function-to-file assignment, and note which top-level statements (non-function code) run at source time and what each one depends on.
+  </requirements>
+  <verification>
+    - `test -s /tmp/pi-before-smoke.txt && test -s /tmp/pi-before-dump.txt && test -s /tmp/pi-before-dump-nojq.txt` exits 0.
+    - `git status --short` prints nothing (no edits yet).
+  </verification>
+</task>
+
+<task id="2" name="split-file" depends-on="1">
+  <description>Move the routing functions into scripts/lib/routing.sh, and source it from settings.sh.</description>
+  <approach>
+    Commit before editing:
+    - settings.sh sources routing.sh itself, using the _PI_* directory variable it already computes. Callers keep sourcing settings.sh only and do not change.
+    - Rejected: making every caller source both files. That edits three scripts, and it silently breaks anyone else who sources settings.sh.
+    - Put the `source` line where the moved block used to sit, so top-level code still runs in its original order.
+  </approach>
+  <requirements>
+    - Cut and paste function bodies and _PI_BUILTIN_* tables unchanged. The only new lines are the routing.sh header comment (including the SCRIPT_DIR and jq-fallback notes) and the `source` line in settings.sh.
+    - Neither file assigns SCRIPT_DIR.
+    - Keep the settings.sh header note about fallbacks, and point it at routing.sh for the tables that moved.
+  </requirements>
+  <acceptance_criteria>
+    - WHEN skills/prompt-improver is the working directory and the task 1 dump command runs, the output SHALL be byte-identical to /tmp/pi-before-dump.txt (checked with `diff` exiting 0).
+    - WHEN the same dump runs without jq on PATH, the output SHALL match /tmp/pi-before-dump-nojq.txt.
+    - The set of function names defined across settings.sh and routing.sh SHALL equal the set in /tmp/pi-before-funcs.txt, with each name defined exactly once.
+    - IF settings.sh is sourced from a caller in a different directory, THEN routing.sh SHALL still be found (generate-prompt.sh runs with exit codes unchanged in smoke groups [19]–[24]).
+  </acceptance_criteria>
+  <verification>
+    - `bash -n skills/prompt-improver/scripts/lib/settings.sh skills/prompt-improver/scripts/lib/routing.sh` exits 0.
+    - `diff /tmp/pi-before-dump.txt <(the same dump command)` prints nothing. Do the same for the no-jq dump.
+    - `git grep -nE '^[[:space:]]*SCRIPT_DIR=' skills/prompt-improver/scripts/lib/` prints nothing.
+  </verification>
+</task>
+
+<task id="3" name="update-references-and-tests" depends-on="2">
+  <description>Point the smoke assertions and docs at the file that now holds each function.</description>
+  <requirements>
+    - In smoke groups [9]–[11], wherever a check reads fallback `case` tables out of settings.sh, change only the path to routing.sh.
+    - Extend the group [2/8] SCRIPT_DIR assertion so it also covers routing.sh.
+    - In CLAUDE.md, update "in lib/settings.sh" for the moved functions (the fallback pairs and the limit classifiers) to name lib/routing.sh. Add routing.sh to the architecture tree.
+    - Edit only the inventoried "must change" lines.
+  </requirements>
+  <verification>
+    - `bash tests/smoke-test.sh > /tmp/pi-after-smoke.txt; diff <(grep -E 'PASS|FAIL|\[[0-9]+' /tmp/pi-before-smoke.txt) <(grep -E 'PASS|FAIL|\[[0-9]+' /tmp/pi-after-smoke.txt)` shows no change in pass/fail status.
+    - `cd mcp && npm ci && npm run typecheck && npm test` exits 0 (CI job `mcp`; this confirms the pack is unaffected).
+    - `git add -A && git diff --cached -M --stat` lists only settings.sh, routing.sh (new), smoke-test files and CLAUDE.md.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: 1 → 2 → 3.</strategy>
+  <constraints>
+    - Tests check correctness. Assertions may be retargeted to the new file or extended, but not deleted, skipped or loosened. If a test is wrong, report it instead of changing it.
+    - Do not fix bugs, reorder, reformat or rename anything you notice along the way. List those findings in the report.
+    - Do not pipe large strings into `grep -q` under pipefail in any new smoke line. Use `[[ "$VAR" == *needle* ]]`.
+  </constraints>
+  <out-of-scope>
+    - Changing config/runtime-defaults.json, backend scripts or caller scripts beyond inventoried lines.
+    - Adding a third file or a standalone routing.sh entry point.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If a function cannot move without changing source-time order or behaviour (for example, top-level code in the routing block depends on later settings code), name it once, leave it in settings.sh, and continue with the rest. Do not rewrite logic to force the split.
+  </escape>
+</execution>
+
+<check>
+  - Re-read settings.sh, routing.sh and every changed smoke/doc line. Confirm each hunk only moves code, adds the source line, or retargets a path.
+  - Run `bash tests/smoke-test.sh` and both dump diffs again.
+  - Run `cd mcp && npm run typecheck && npm test`.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails.
+  - Report status for each requirement: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

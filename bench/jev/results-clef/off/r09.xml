@@ -1,0 +1,142 @@
+<context>
+  <project>Pure-Bash Agent Skill (no build step, no package manager). Orchestrator `skills/prompt-improver/scripts/generate-prompt.sh` sources `lib/settings.sh`, resolves a backend CLI and model, walks a model cascade and fallback backends, and exits with load-bearing codes 0/1/2/3/4. Bash 3.2 (macOS) and Ubuntu are both supported in CI.</project>
+  <scope>`skills/prompt-improver/scripts/generate-prompt.sh` (logging), the skill smoke test (`skills/prompt-improver/scripts/smoke-test.sh`, stub-CLI groups `[19]`–`[24]`), the place where other `PROMPT_IMPROVER_*` env vars are documented, and `CHANGELOG.md`.</scope>
+  <conventions>
+    - Exit codes: 0 improved XML, 1 bad usage, 2 hard generation failure, 3 host bounce (`HOST_BOUNCE:NO_HEADLESS` / `HOST_BOUNCE:RATE_LIMITED`), 4 validator rejected. Callers branch on these, so logging must never change them.
+    - `lib/settings.sh` must never assign `SCRIPT_DIR`; it uses `_PI_*` names for its own variables.
+    - Use `printf '%s\n'`, never `echo "$var"`. Use `grep … <<<"$VAR"` or `[[ "$VAR" == *needle* ]]`, never `echo | grep` or a piped early-exiting `grep -q` under `pipefail`.
+    - Bash 3.2: no `mapfile`, no `${var,,}`, guard empty arrays under `set -u` with `${arr[@]+"${arr[@]}"}`. POSIX classes only (`[[:space:]]`), no `\s`/`\b`.
+    - jq is optional; nothing in this feature may require it.
+    - Smoke groups `[19]`–`[24]` run the orchestrator against stub CLIs (symlinks to one `_stub` script, behaviour set by `STUB_MODE[_<name>]` / `STUB_LIMIT_MODELS`) under `env -i` with a stub-first `PATH`, including a no-jq `PATH`. CLAUDE.md asks for a case there for any new exit path.
+    - Update `CHANGELOG.md` for user-facing changes.
+  </conventions>
+  <current-behavior>A run leaves no record of which backend and model it ended on, or which exit code it returned.</current-behavior>
+  <desired-behavior>When `PROMPT_IMPROVER_LOG_FILE` is set to a non-empty path, every `generate-prompt.sh` run appends exactly one line to that file recording the backend, model and exit code. When unset or empty, behaviour and output are unchanged.</desired-behavior>
+</context>
+
+<done>With `PROMPT_IMPROVER_LOG_FILE` set, each `generate-prompt.sh` run, including exits 1, 2, 3 and 4, appends one line with timestamp, mode, backend, model and exit code. Without it, no file is written. `bash tests/smoke-test.sh` exits 0 with new cases covering both.</done>
+
+<assumptions>
+  <assumption status="confirmed">The variable name is `PROMPT_IMPROVER_LOG_FILE`, and it records backend, model and exit code per run (source: the request).</assumption>
+  <assumption status="default" category="output-format">One line per run, space-separated `key=value` fields in fixed order: `ts=<UTC ISO-8601> exit=<code> mode=<plan|execute> backend=<name> model=<id>`. Reason: appendable, greppable without jq, and has no quoting problems because model ids are already restricted by `pi_is_safe_model_id`.</assumption>
+  <assumption status="default" category="granularity">One line per run, holding the final backend and model (the attempt that produced the exit), not one line per cascade attempt. Reason: the request says "every run". Per-attempt logging can be added later as a separate field.</assumption>
+  <assumption status="default" category="empties">When no backend or model was resolved (exit 1 bad usage, exit 3 `NO_HEADLESS`), the field value is `-`. When the experimental fast path served tier A, `backend=fast-path`. Reason: every run still gets a line, and the line format stays constant.</assumption>
+  <assumption status="default" category="failure-handling">If the log file cannot be written (missing directory, no permission), the run's stdout, stderr and exit code stay exactly as they would be without logging, and nothing is printed. Reason: exit codes are load-bearing and logging is diagnostic only.</assumption>
+  <assumption status="default" category="scope">Env var only. No new `settings.json` key and no change to `lib/settings.sh` tables. Reason: the request names only the env var, and a settings key would need the jq/no-jq pair plus defaults in four layers.</assumption>
+  <assumption status="default" category="privacy">The line never contains the raw request, the generated prompt or any stdout/stderr text. Reason: requests can contain secrets, and the log is a plain local file.</assumption>
+  <assumption status="default" category="path">The path is used as given (relative to the caller's working directory). The directory is not created and no `~` expansion is done beyond what the shell already did. Reason: keeps the write a single append with no side effects.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase (tier 1 then tier 2; stop once the edit sites are known):
+  - Read `CLAUDE.md` and `AGENTS.md` for repo rules.
+  - In `skills/prompt-improver/scripts/generate-prompt.sh`, find every `exit` site, any existing `trap … EXIT` (temp-file cleanup), and the variables holding the current backend, model and mode during the cascade loop, including the fast-path branch.
+  - In `skills/prompt-improver/scripts/smoke-test.sh`, read groups `[19]`–`[24]` to learn how stub CLIs, `STUB_MODE` and the `env -i` runs are set up.
+  - Run `rg -n 'PROMPT_IMPROVER_' README.md skills/prompt-improver/SKILL.md skills/prompt-improver/references docs` to find where env vars are documented.
+</research>
+
+<task id="1" name="log-run-to-file">
+  <description>Append one summary line per run of `generate-prompt.sh` to `$PROMPT_IMPROVER_LOG_FILE` when it is set.</description>
+
+  <approach>
+    Commit before editing:
+    - Mechanism: one `EXIT` trap in `generate-prompt.sh` that reads `$?` first and writes the line. Not a logging call at each `exit` site, because new exit paths would silently skip it. If an `EXIT` trap already exists, fold the log write into that same handler and keep its cleanup, rather than replacing it.
+    - State: track the current backend and model in two script-level variables (initialised to `-`) that the resolution step, the cascade loop, fallback backends and the fast-path branch update as each attempt starts.
+    - Write: a single `printf '%s\n' "$line" >>"$PROMPT_IMPROVER_LOG_FILE" 2>/dev/null || :` so a write failure is ignored and concurrent runs each append one whole line.
+    - Timestamp: `date -u +%Y-%m-%dT%H:%M:%SZ` (works on GNU and BSD date).
+  </approach>
+
+  <requirements>
+    - Logging lives in `generate-prompt.sh` (or a small function in an existing sourced lib). `lib/settings.sh` does not assign `SCRIPT_DIR`.
+    - The trap's handler exits with the original status, so callers see the same exit code as before.
+    - No new dependency (no jq, no `flock`).
+    - Document the variable in the same place the other `PROMPT_IMPROVER_*` env vars are documented, with the line format and one sample line.
+    - Add a `CHANGELOG.md` entry.
+  </requirements>
+
+  <acceptance_criteria>
+    - WHEN `PROMPT_IMPROVER_LOG_FILE` is unset or empty, `generate-prompt.sh` SHALL create no log file and SHALL produce byte-identical stdout and the same exit code as before the change.
+    - WHEN `PROMPT_IMPROVER_LOG_FILE` is set and a stub backend succeeds, the script SHALL exit 0 and append exactly one line matching `^ts=[0-9T:-]+Z exit=0 mode=(plan|execute) backend=[^ ]+ model=[^ ]+$`.
+    - WHEN the cascade falls back from one model or CLI to another, the logged `backend` and `model` SHALL be those of the attempt that produced the final exit.
+    - WHEN no supported generator is found, the script SHALL exit 3 with `HOST_BOUNCE:NO_HEADLESS` on stdout and append a line containing `exit=3`.
+    - WHEN arguments are invalid, the script SHALL exit 1 and append a line containing `exit=1 ` and `backend=-`.
+    - WHEN validation rejects the output, the script SHALL exit 4 and append a line containing `exit=4`.
+    - IF the log path is not writable (for example `/nonexistent/dir/log`), THEN the script SHALL keep its original exit code and print nothing extra to stdout or stderr.
+    - The log line SHALL contain no text from the raw request.
+  </acceptance_criteria>
+
+  <examples>
+    <example>
+      <input>`PROMPT_IMPROVER_LOG_FILE=/tmp/pi.log generate-prompt.sh --raw-input "x" --mode plan`, the claude stub succeeds on its first model</input>
+      <output>`ts=2026-12-20T10:00:00Z exit=0 mode=plan backend=claude model=&lt;that model id&gt;`</output>
+      <reasoning>Normal path: one line, final backend and model, exit 0.</reasoning>
+    </example>
+    <example>
+      <input>Same, but `STUB_LIMIT_MODELS` rate-limits the claude stub's first model and its second model succeeds</input>
+      <output>A single line with `backend=claude` and the second model id, `exit=0`</output>
+      <reasoning>One line per run, not per attempt. The recorded model is the one that produced the result, so the cascade variable must be updated at the start of each attempt.</reasoning>
+    </example>
+    <example>
+      <input>No generator CLI on `PATH` and no host markers</input>
+      <output>`… exit=3 mode=plan backend=- model=-`</output>
+      <reasoning>Nothing was resolved, so the fields fall back to `-`. The run is still logged because a bounce is the case a user most wants to see in a log.</reasoning>
+    </example>
+  </examples>
+
+  <verification>
+    - `bash -n skills/prompt-improver/scripts/generate-prompt.sh` exits 0
+    - `bash skills/prompt-improver/scripts/smoke-test.sh` exits 0
+  </verification>
+</task>
+
+<task id="2" name="smoke-cases" depends-on="1">
+  <description>Cover the new behaviour in the stub-CLI smoke groups so the jq and no-jq PATHs both exercise it.</description>
+  <requirements>
+    - Add cases next to the existing orchestrator cases in groups `[19]`–`[24]`, using the same `env -i` + stub-first `PATH` setup and a temp log path.
+    - Cover: unset var → no file; success → one line with `exit=0` and the stub backend; model cascade → second model logged; `NO_HEADLESS` → `exit=3 … backend=-`; bad usage → `exit=1`; unwritable path → exit code unchanged and empty stderr; two runs → two lines.
+    - Assert on file contents with `[[ "$line" == *"exit=0"* ]]` or `grep … <<<"$content"`, not a pipe into `grep -q`.
+    - Run at least the success case on the no-jq `PATH` too.
+  </requirements>
+  <verification>
+    - `bash skills/prompt-improver/scripts/smoke-test.sh` exits 0 and the new cases print as passed
+    - `bash tests/smoke-test.sh` exits 0
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: task 1, then task 2. Read the cascade loop and any existing EXIT trap before editing.</strategy>
+  <constraints>
+    - Preserve every exit code and every stdout byte. A trap that ends with a bare `exit` or swallows `$?` would turn exit 3 or 4 into 0 and break `SKILL.md` and other callers.
+    - Do not let a failed log write abort the script under `set -e`. Redirect stderr and end the write with `|| :`.
+    - Do not log the raw request, the generated prompt, or the CLI's output.
+    - Keep the code Bash 3.2-compatible and POSIX-class only. CI runs macOS.
+    - Tests check correctness: implement the general logic, and do not delete, skip or loosen existing smoke assertions to get a pass. If an existing test is wrong, report it instead of changing it.
+  </constraints>
+  <out-of-scope>
+    - A `settings.json` key, log rotation, JSON output, or per-attempt lines.
+    - Any change under `mcp/` (the hosted server calls no CLI) or to `lib/settings.sh` tables.
+    - Changes to backend scripts under `scripts/backends/`.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If an existing EXIT trap or a subshell structure makes a single trap unable to see the final backend or model, name that once and record what is reachable, using `-` for the rest. Do not add a second logging mechanism at individual exit sites as a workaround.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read every changed file and confirm there are no placeholders, debug output, or `echo "$var"` uses.
+  - No typecheck exists for this repo; `bash -n` runs in smoke group `[1/8]`.
+  - Run `bash tests/smoke-test.sh` and confirm exit 0.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails (especially any path where the exit code or stdout changes).
+  - Report status for each acceptance criterion: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed: (include where you looked)
+</check>

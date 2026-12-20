@@ -1,0 +1,143 @@
+<context>
+  <project>A pure-Bash Agent Skill (no build step, no package manager, no compiled code), plus `mcp/`, a TypeScript Cloudflare Worker that serves the skill's rules over MCP, and `site/`, the Astro + shadcn/ui info page that worker serves at `/`. It takes a vague coding request and rewrites it into a structured XML spec by shelling out to a *separate* coding CLI (`claude`, `grok`, `codex`, `gemini`, …) headlessly, then hands the result back to the host agent to execute.</project>
+  <scope>
+    - `skills/prompt-improver/scripts/validate-prompt.sh` (the file to change)
+    - `CHANGELOG.md`
+    - `skills/prompt-improver/scripts/smoke-test.sh`
+    - `CHANGELOG.md` (likely affected; confirm before editing)
+    - `mcp/src/validate.ts` (likely affected; confirm before editing)
+    - `mcp/test/validate.test.ts` (likely affected; confirm before editing)
+  </scope>
+  <current-behavior>`skills/prompt-improver/scripts/validate-prompt.sh`: validates a generated XML prompt for required structural elements. It has no `--json` option today; its only output format is the current default.</current-behavior>
+  <desired-behavior>`validate-prompt.sh --json` prints the results the tool already produces, in the new format; without `--json` stdout, stderr and exit codes are byte-for-byte unchanged. With `--json`, the output is json.</desired-behavior>
+  <conventions>
+    - `ASK_THRESHOLD` in `mcp/src/server.ts` and the "open questions" warning in `validate-prompt.sh` must agree.
+    - `mcp/src/validate.ts` is a line-for-line port of `validate-prompt.sh`: change both together, and `mcp/test/validate.test.ts` fails on any output drift (it also runs every ```xml example in the references).
+    - `validate-prompt.sh` enforces a subset of this mechanically (requires `&lt;task&gt;`, matching `&lt;verification&gt;` per task, a `&lt;check&gt;` block with file re-read; warns on vague adjectives, emphasis saturation above 20%, missing `&lt;escape&gt;`, UI tasks without visual verification).
+    - Update `CHANGELOG.md` for user-facing changes.
+    - This repository packages prompt-improver as an [Agent Skill](https://agentskills.io/).
+    - Canonical skill lives in `skills/prompt-improver/`.
+  </conventions>
+  <user-request>
+    add a --json output option to validate-prompt.sh so CI can parse the results
+  </user-request>
+</context>
+
+<done>`validate-prompt.sh --json` prints the results the tool already produces, in the new format; without `--json` stdout, stderr and exit codes are byte-for-byte unchanged.</done>
+
+<task id="1" name="add-json-output-format">
+  <description>Add `--json` to `validate-prompt.sh` as an opt-in output format; today's output stays the default. Requested outcome: CI can parse the results.</description>
+
+  <approach>
+    Commit before editing:
+    - Before editing, read `skills/prompt-improver/scripts/validate-prompt.sh` end to end and list every place that writes to stdout, including helpers, subcommands, loops and error paths. Each one must end up either rendered in the new format or confirmed to print nothing when `--json` is given.
+    - Choose one design and commit to it: collect each record into a data structure first and render it either as today's output or in the new format, or add a separate renderer beside the existing print calls. Criteria: default output byte-identical, one place defines the fields, smallest diff.
+    - Before writing code, run `bash skills/prompt-improver/scripts/validate-prompt.sh` once and write down the json shape: field names, types, order and nesting, derived from what the default output shows. Use that shape as the contract for the tests and the help text.
+    - Produce json with a serializer the project already has available (the language's standard library or an existing dependency). Only if none exists, write one escaping helper and route every value through it; never build the format by unescaped string concatenation.
+  </approach>
+
+  <requirements>
+    <group name="behaviour">
+      - Requested outcome with `--json`: CI can parse the results.
+      - Without `--json`, the standard output, standard error and exit codes of `validate-prompt.sh` are identical to today's.
+      - The new output carries the same information as the default output: every value the default output shows is present, and nothing is added that the tool does not already compute.
+      - `--json` does not change exit codes: a run that succeeds or fails without it succeeds or fails the same way with it.
+    </group>
+    <group name="format">
+      - With `--json`, stdout contains only the new-format output: no banners, progress lines, colour codes or trailing prose. Anything else the tool prints goes to stderr.
+      - With `--json`, stdout is exactly one valid JSON document (an object or an array), or one JSON object per line if the tool streams results; pick one and state it in the help text. Numbers are JSON numbers, booleans are JSON booleans, and absent values are `null`, not empty strings.
+      - Field names are fixed identifiers that do not depend on the data, follow the naming style the project already uses (snake_case if there is none), and keep the same order on every run.
+      - Values containing quotes, backslashes, newlines, tabs or non-ASCII text are escaped by the rules of json and emitted as UTF-8; they are never truncated or dropped.
+      - When there is nothing to report, the output is still valid json (for example an empty array, or a header row with no data rows), never empty stdout or a prose message.
+    </group>
+    <group name="interface">
+      - `--json` is accepted before or after the positional arguments.
+      - `--json` is listed in the usage/help text in the existing format, with a one-line description naming the output format.
+    </group>
+    <group name="errors">
+      - Errors and warnings go to stderr in every format; with `--json`, stdout on failure is either empty or still valid new-format output, never a mix of formatted output and error text.
+    </group>
+  </requirements>
+
+  <examples>
+    <example>
+      <input>a normal run of `validate-prompt.sh` with `--json`</input>
+      <output>stdout is the same results as the default run, rendered in the new format and nothing else; stderr and the exit code match the default run</output>
+      <reasoning>The format is the feature; any stray line on stdout breaks the programs that parse it.</reasoning>
+    </example>
+    <example>
+      <input>the same run of `validate-prompt.sh` without `--json`</input>
+      <output>stdout, stderr and the exit code are byte-for-byte identical to before the change</output>
+      <reasoning>Existing users and scripts depend on the default output; it must not change at all.</reasoning>
+    </example>
+    <example>
+      <input>a run of `validate-prompt.sh` with `--json` that has no results</input>
+      <output>stdout is still valid json with zero records (for example `[]` or a header row alone), and the exit code matches the default run</output>
+      <reasoning>A consumer parsing the output must not need a special case for "no results".</reasoning>
+    </example>
+    <example>
+      <input>a run of `validate-prompt.sh` with `--json` that fails, for example on a missing input</input>
+      <output>the error message is on stderr, the exit code is the same non-zero code as without the flag, and stdout holds no error text</output>
+      <reasoning>Consumers detect failure from the exit code and must never try to parse an error message as data.</reasoning>
+    </example>
+  </examples>
+
+  <verification>
+    - Pipe the same small valid input into `bash skills/prompt-improver/scripts/validate-prompt.sh` before and after editing, capturing stdout, stderr and the exit code to files: `diff` of each pair prints nothing.
+    - For the smallest valid invocation of `bash skills/prompt-improver/scripts/validate-prompt.sh` (arguments from its usage text, input piped in if it reads stdin), run it once without and once with `--json`: `echo $?` prints the same value both times, and the run with `--json` has no line on stdout that also appears on its stderr.
+    - For the smallest valid invocation of `bash skills/prompt-improver/scripts/validate-prompt.sh` (arguments from its usage text, input piped in if it reads stdin) with `--json` added, `| python3 -m json.tool >/dev/null` exits 0; for JSON Lines, every line passes the same check.
+    - The usage/help text of `validate-prompt.sh` lists `--json`.
+    - `bash -n skills/prompt-improver/scripts/validate-prompt.sh` succeeds.
+    - `bash skills/prompt-improver/scripts/smoke-test.sh` passes, including the new checks for `--json`.
+  </verification>
+</task>
+
+<task id="2" name="regression-coverage-and-changelog" depends-on="1">
+  <description>Record the change where the project keeps its tests and history.</description>
+  <requirements>
+    - In `skills/prompt-improver/scripts/smoke-test.sh`: Add regression checks next to the existing coverage for `validate-prompt.sh`: the default output is unchanged, output with `--json` is in the new format, a run with no results still produces well-formed output, and a failing run keeps error text off stdout.
+    - In `CHANGELOG.md`: Add an entry describing `--json` and the shape of its output.
+  </requirements>
+  <verification>
+    - `bash skills/prompt-improver/scripts/smoke-test.sh` passes.
+    - `git diff --name-only` lists `CHANGELOG.md` and `skills/prompt-improver/scripts/smoke-test.sh`.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: task 2 depends on task 1.</strategy>
+  <constraints>
+    - Callers of `validate-prompt.sh` (`bench/jev/authoring/validate-cell.sh`, `bench/run.sh`, `skills/prompt-improver/scripts/compile/pipeline.sh`, `skills/prompt-improver/scripts/generate-prompt.sh`) keep calling it without `--json`; do not change them.
+    - Do not reorder, reword or reformat any part of the default output of `validate-prompt.sh`; the new format is opt-in only.
+    - Do not add a new third-party dependency to produce the format; use the standard library or tools the project already requires.
+  </constraints>
+  <out-of-scope>
+    - Output formats other than the one this request names, and changing which format is the default.
+    - Reading json as input, or any change to how `validate-prompt.sh` parses its input.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If parts of the default output (free-form messages, mixed sections, values that are only formatted text) cannot be represented in json without inventing field names or dropping information, list those parts with a proposed representation and ask before choosing one.
+    If some stdout writes cannot be routed through the new format without changing code beyond the printing (for example output printed from deep inside processing loops or subprocesses), list them and ask before restructuring; do not leave them printing unformatted text silently.
+    If the request is ambiguous, contradicts what the code shows, or would change the default output, stop and ask rather than guessing or working around it.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read `skills/prompt-improver/scripts/validate-prompt.sh` and confirm every stdout write listed during the approach is either rendered in the new format or suppressed when `--json` is given, and that the default path is untouched.
+  - Re-read `skills/prompt-improver/scripts/smoke-test.sh` and confirm the new checks cover both the default output and the output with `--json`.
+  - Re-read every changed file and confirm each project rule listed under conventions still holds.
+  - Run `bash skills/prompt-improver/scripts/smoke-test.sh` and confirm it passes.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails. Fix those and re-run the commands above.
+  - Compare the result against every point in the user request; report done / partial / skipped for each requirement.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

@@ -1,0 +1,86 @@
+<context>
+  <project>Repo with a pure-Bash skill, an `mcp/` TypeScript Cloudflare Worker, and `site/`, an Astro + shadcn/ui info page that the worker serves at `/`.</project>
+  <scope>Only the `site/` page. Likely files (from a fast classifier, so confirm by reading): `site/src/components/ui/button.tsx` and `site/src/styles/global.css`.</scope>
+  <conventions>
+    - shadcn/ui buttons get their colours from CSS theme tokens: `--primary` and `--primary-foreground`, with dark-mode values under a `.dark` selector or a dark media query.
+    - Update `CHANGELOG.md` for user-facing changes (CLAUDE.md).
+  </conventions>
+  <current-behavior>In dark mode, the primary button's label has too little contrast against its background.</current-behavior>
+  <desired-behavior>In dark mode, the primary button text meets WCAG 2.2 AA contrast against its background, in both the default and hover states. Light mode looks the same as before.</desired-behavior>
+</context>
+
+<done>In dark mode, the default primary button and its hover state each measure at least 4.5:1 text-to-background contrast in a headless browser, light-mode primary colours are byte-identical to before, the site builds, and `bash tests/smoke-test.sh` exits 0.</done>
+
+<assumptions>
+  <assumption status="confirmed">Only the dark-mode primary button is in scope (source: the request).</assumption>
+  <assumption status="default" category="terminology">"Too little contrast" means below WCAG AA for normal text, 4.5:1, between the label and the button fill. Reason: the button label is normal-size text.</assumption>
+  <assumption status="default" category="scope">Keep the brand hue. Adjust lightness, and the foreground colour if needed, until the ratio passes. Reason: this fixes contrast without a redesign.</assumption>
+  <assumption status="default" category="scope">Fix any other dark-mode element that uses `--primary`/`--primary-foreground` and now fails, such as links or badges, and list them in the report. Reason: the fix is in a shared token.</assumption>
+  <assumption status="default" category="scope">Add one line under the unreleased section of `CHANGELOG.md`. Reason: the page is user-facing.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase, stopping once the token definitions are found:
+  - Read `site/src/styles/global.css` and find the dark-mode `--primary` and `--primary-foreground` values, plus any hover or ring tokens.
+  - Read `site/src/components/ui/button.tsx` and confirm the default variant uses `bg-primary text-primary-foreground` with a `hover:bg-primary/…` opacity.
+  - Read `site/package.json` for the exact dev, build and check script names.
+  - Record the current dark-mode values and their measured contrast ratio before editing.
+</research>
+
+<task id="1" name="fix-dark-primary-contrast">
+  <description>Raise the dark-mode contrast of the primary button to at least 4.5:1, in both the default and hover states, by changing the dark theme tokens.</description>
+  <approach>
+    Commit before editing:
+    - Change the dark-mode `--primary` and/or `--primary-foreground` values in `site/src/styles/global.css`.
+    - Do not add `dark:` utility classes to `button.tsx`. That would leave the token wrong for every other consumer, and it fights the shadcn theme model.
+    - Edit `button.tsx` only if its hover opacity alone drops the hover state below 4.5:1.
+  </approach>
+  <acceptance_criteria>
+    - WHEN the page renders with dark mode active, the default primary button SHALL have a text-to-background contrast ratio of at least 4.5:1.
+    - WHEN the primary button is hovered in dark mode, the button SHALL have a text-to-background contrast ratio of at least 4.5:1.
+    - WHEN the page renders in light mode, the primary button's computed background and text colours SHALL equal their values before the change.
+  </acceptance_criteria>
+  <verification>
+    - With the site dev or preview server running (script name from `site/package.json`), run a Playwright script that:
+      - loads `/` with `colorScheme: 'dark'` and adds the `dark` class if the theme is class-based;
+      - reads `getComputedStyle` for `color` and `background-color` on the primary button, then on the same button after `hover()`;
+      - converts each colour to sRGB by painting it on a 1×1 canvas;
+      - prints both WCAG ratios.
+      Confirm that both printed ratios are 4.5 or higher.
+    - Run the same script in light mode before and after the change, and confirm the printed colours are identical.
+    - Take screenshots in dark and light mode at 1280px and 375px, then open and inspect each one.
+    - Run the site's build script (from `site/package.json`) and confirm it exits 0.
+  </verification>
+</task>
+
+<execution>
+  <constraints>
+    - Do not change the light-mode token values or the other button variants (`secondary`, `outline`, `ghost`, `destructive`).
+    - Do not hardcode a colour inside a component. Change the token.
+    - Tests check correctness. Do not delete, skip or loosen existing assertions to get a pass. If a test is wrong, report it instead of changing it.
+  </constraints>
+  <out-of-scope>
+    - Redesigning the palette, adding a theme toggle, or touching `mcp/` or `skills/`.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If 4.5:1 cannot be reached without changing the brand hue, name that once. Then ship the closest passing value with the hue shifted as little as possible, and report the old and new values. Do not invent a workaround such as a text shadow.
+  </escape>
+</execution>
+
+<check>
+  - Re-read every changed file and confirm there are no placeholder values or leftover commented-out tokens.
+  - Run the site build script and `bash tests/smoke-test.sh`.
+  - Re-run the Playwright contrast script and quote both dark-mode ratios plus the light-mode colour comparison.
+  - Review the diff. List only merge-blocking problems: file, line, why it is wrong, how to show it fails.
+  - Report status for each acceptance criterion: done, partial or skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

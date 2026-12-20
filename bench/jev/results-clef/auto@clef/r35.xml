@@ -1,0 +1,118 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill under skills/prompt-improver/, plus mcp/ (a TypeScript Cloudflare Worker that serves the skill's rules over MCP) and site/ (the Astro + shadcn/ui page that the Worker serves at /). CI runs on GitHub Actions. Workers Builds handles deploys.</project>
+  <scope>Production database credentials and every service that reads them. The project context names no database. CLAUDE.md describes the MCP server as stateless, and it calls no model. Which database this is, and which services consume it, is unknown, and an inventory has to establish both before any change.</scope>
+  <current-behavior>Production services authenticate to the database with the current credential.</current-behavior>
+  <desired-behavior>Production services authenticate with a new credential. The old credential is revoked. No service has an outage, and no secret value enters git, logs or the report.</desired-behavior>
+</context>
+
+<done>Every inventoried service passes a health check while using the new credential, the old credential is rejected by the database, and `git grep` finds no credential value in the repository.</done>
+
+<assumptions>
+  <assumption status="ask" category="scope">Which production database and secret store does this cover? Likely: a database outside this repo, with its secret held in Cloudflare Worker secrets (wrangler) or in GitHub Actions secrets. The repo context shows no database.</assumption>
+  <assumption status="ask" category="atomicity">Should the old credential stay valid until every service has cut over (a dual-credential overlap), or be revoked immediately? Likely: an overlap, then revocation after verification. Immediate revocation would mean accepting a short outage.</assumption>
+  <assumption status="default" category="scope">"All services" means every consumer found by the task 1 inventory: Workers, CI secrets, and any external host the user names. Reason: the repo context lists no consumers, so the inventory defines the set and the user confirms it.</assumption>
+  <assumption status="default" category="failure-handling">If any service fails its health check after cutover, it is pointed back at the old credential, and revocation does not happen. Reason: the old credential stays valid until revocation, so rolling back costs nothing.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase, tier 1 then tier 2:
+  - Read CLAUDE.md and AGENTS.md, then any wrangler config under mcp/ and the workflows under .github/workflows/, and look for bindings, secret names or env vars that refer to a database.
+  - Run one batch of targeted searches with `git grep -n -i -E "DATABASE_URL|DB_|POSTGRES|MYSQL|HYPERDRIVE|D1|password"`. Stop once the consumers are known.
+  Look up from the named source:
+  - How the identified database provider rotates a user credential or password with zero downtime (source: the provider's official docs).
+  - How to update the secret in each store that was found, for example `wrangler secret put` or `gh secret set` (source: Cloudflare Workers docs, GitHub CLI docs).
+</research>
+
+<task id="1" name="inventory-consumers">
+  <description>A read-only inventory of the database, the secret stores and every service that uses the credential.</description>
+  <requirements>
+    - Produce a table with one row per consumer: service, where the secret lives, the secret's name (never its value), how it is redeployed, and the health check to run.
+    - Record which consumers came from repo evidence and which the user supplied.
+  </requirements>
+  <verification>
+    - Run `git status --porcelain` and confirm it prints nothing, because this task is read-only.
+    - Confirm that every row in the table has a health-check command.
+  </verification>
+  <risk_level>low</risk_level>
+</task>
+
+<task id="2" name="issue-new-credential" depends-on="1">
+  <description>Create the new credential next to the old one, with the same grants.</description>
+  <acceptance_criteria>
+    - WHEN the new credential is created, the database SHALL accept a test connection made with it, and the old credential SHALL still connect.
+    - IF the provider cannot hold two valid credentials at the same time, THEN the executor SHALL stop and report this before making any change.
+  </acceptance_criteria>
+  <verification>
+    - Run a read-only connection test with each credential (for example `SELECT 1`) and confirm both succeed.
+  </verification>
+  <risk_level>high</risk_level>
+</task>
+
+<task id="3" name="cut-over-services" depends-on="2">
+  <description>Update each consumer's secret and redeploy the consumers one at a time.</description>
+  <acceptance_criteria>
+    - WHEN a consumer has been updated and redeployed, its health check SHALL pass before the next consumer is updated.
+    - IF a health check fails, THEN the executor SHALL restore the old secret value for that consumer and halt the cutover.
+  </acceptance_criteria>
+  <verification>
+    - Run each consumer's health check from the task 1 table and confirm success.
+    - If repo files changed, run `bash tests/smoke-test.sh`, then `cd mcp && npm ci && npm run typecheck && npm test`, and confirm both exit 0.
+  </verification>
+  <risk_level>high</risk_level>
+</task>
+
+<task id="4" name="revoke-old-credential" depends-on="3">
+  <description>Revoke the old credential once every consumer has been verified on the new one.</description>
+  <acceptance_criteria>
+    - WHEN the old credential is revoked, a connection attempt with it SHALL be rejected, and every health check from the task 1 table SHALL still pass.
+  </acceptance_criteria>
+  <verification>
+    - Attempt a connection with the old credential and confirm an authentication error, then re-run all health checks.
+  </verification>
+  <risk_level>high</risk_level>
+</task>
+
+<execution>
+  <strategy>Sequential. Update consumers one at a time, never in parallel.</strategy>
+  <constraints>
+    - Do not write a credential value into a file, commit, command argument that is echoed back, log or report. Pass a secret through stdin to the secret-store CLI, for example `wrangler secret put NAME` with the value piped in.
+    - Do not revoke the old credential until every consumer passes its health check on the new one.
+    - Do not change grants, schema or data. This task changes credentials only.
+    - Tests check correctness. Do not delete, skip or loosen existing assertions to get a pass.
+    - If repo files change, add a CHANGELOG.md entry only when the change is user-facing.
+  </constraints>
+  <out-of-scope>
+    - Rotating API keys, tokens or secrets that are not database credentials.
+    - Migrating to a different secret manager.
+  </out-of-scope>
+  <risk_assessment>
+    Creating the new credential is reversible and narrow: proceed after the ask items are answered.
+    Updating a production secret is reversible and moderate: proceed, one consumer at a time.
+    Revoking the old credential is irreversible and wide: confirm with the user first.
+  </risk_assessment>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop when blocked on the user, before the first production write, and before revoking the old credential.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If the inventory finds no database or consumers in this repository, report that once and ask the user for the targets. Do not invent a database or service.
+  </escape>
+</execution>
+
+<plan_mode_overlay>
+  In plan mode, do only task 1 and the research. Produce the consumer table and the rotation steps for each consumer, and change nothing.
+</plan_mode_overlay>
+
+<check>
+  - Re-read every changed file. If none changed, confirm with `git status --porcelain`.
+  - Run `git grep -n` for the new and old credential values through stdin (`git grep -f -`) and confirm there are no matches.
+  - If repo files changed, run `bash tests/smoke-test.sh` and `cd mcp && npm run typecheck && npm test`.
+  - Review the diff for merge-blocking problems only. For each one, give the file, the line, why it is wrong and how to show it fails.
+  - Report the status of each consumer: rotated, verified, or rolled back.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed: (include where you looked)
+</check>

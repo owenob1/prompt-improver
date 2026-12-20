@@ -1,0 +1,126 @@
+<context>
+  <project>A pure-Bash Agent Skill (no build step, no package manager, no compiled code), plus `mcp/`, a TypeScript Cloudflare Worker that serves the skill's rules over MCP, and `site/`, the Astro + shadcn/ui info page that worker serves at `/`. It takes a vague coding request and rewrites it into a structured XML spec by shelling out to a *separate* coding CLI (`claude`, `grok`, `codex`, `gemini`, …) headlessly, then hands the result back to the host agent to execute.</project>
+  <scope>
+    - `skills/prompt-improver/scripts/assemble-generation-prompt.sh` (the file to change)
+    - `CHANGELOG.md`
+    - `skills/prompt-improver/scripts/smoke-test.sh`
+  </scope>
+  <current-behavior>`skills/prompt-improver/scripts/assemble-generation-prompt.sh`: low-level assembler. Reported problem today: takes 400ms.</current-behavior>
+  <desired-behavior>For every input, `assemble-generation-prompt.sh` produces the same output, exit code and side effects as today, and a benchmark on the same input and machine shows it needs less time (or less memory, when that is what the request asks to reduce) than the unchanged version. Requested outcome: faster. No target value was given: the result is a measured reduction in run time (or peak memory, when that is what the request asks to reduce) on a representative input, reported as before and after numbers.</desired-behavior>
+  <conventions>
+    - Group `[1/8]` of the skill smoke test runs `bash -n` over every `scripts/**/*.sh`, so syntax errors are caught without a separate lint step. There is no typecheck, formatter, or linter.
+    - Bash 3.2 (macOS) is supported.
+    - `mcp/scripts/pack.mjs` runs the real `assemble-generation-prompt.sh`, reads the probe list from `gather-context.sh`, and hashes the served files into the gitignored `mcp/src/generated/pack.ts`.
+    - The same holds for `mcp/src/assemble.ts` against the assembler, including the TARGET MODEL block and Unicode Tag stripping (the HOST CAPABILITIES block is MCP-only).
+    - This repository packages prompt-improver as an [Agent Skill](https://agentskills.io/).
+    - Offline checks: `bash tests/smoke-test.sh`.
+  </conventions>
+  <user-request>
+    make assemble-generation-prompt.sh faster, it takes 400ms
+  </user-request>
+</context>
+
+<done>For every input, `assemble-generation-prompt.sh` produces the same output, exit code and side effects as today, and a benchmark on the same input and machine shows it needs less time (or less memory, when that is what the request asks to reduce) than the unchanged version.</done>
+
+<task id="1" name="speed-up-assemble-generation-prompt">
+  <description>Reduce the run time or resource use of `assemble-generation-prompt.sh` in `skills/prompt-improver/scripts/assemble-generation-prompt.sh`, with its output, exit codes and side effects unchanged.</description>
+
+  <approach>
+    Commit before editing:
+    - Before editing, capture reference behaviour from the unchanged version (for example in a `git worktree` of `HEAD`): stdout, stderr, exit code and any files written, for the benchmark input and for edge cases (empty input, a single item, invalid input).
+    - Before editing, fix one benchmark command and input, run the unchanged version at least 3 times, and record the median wall-clock time (and peak memory when the request asks to reduce memory) together with the exact command.
+    - Profile before choosing what to change: list the steps that account for most of the cost, each with its measured share, and change only those.
+    - Time each stage of the script separately and count the external commands and subshells started inside loops; one process per iteration (`grep`, `sed`, `awk`, `$(...)`) is the usual dominant cost.
+    - Change the largest measured contributor first, re-run the benchmark and the reference comparison after each change, and keep each change a separate revertible step; stop when the target is met or the next change would alter behaviour.
+  </approach>
+
+  <requirements>
+    <group name="behaviour">
+      - For every input, stdout, stderr, exit codes and written files are byte-for-byte identical to the unchanged version, including the order of lines and records.
+      - Error messages, exit codes and failure behaviour on invalid or missing input are unchanged.
+      - The command-line interface, function signature, return values and environment variables read are unchanged.
+    </group>
+    <group name="measurement">
+      - Report before and after numbers for the same command, input and machine: the median of at least 3 runs each, with the command shown.
+    </group>
+    <group name="scope">
+      - No new runtime dependency (tool, library or service) unless the project already uses it elsewhere.
+    </group>
+  </requirements>
+
+  <examples>
+    <example>
+      <input>the benchmark input, run on the unchanged and the changed version</input>
+      <output>identical output and exit code; the changed version's median run time (or peak memory, when that is the goal) is lower, reported with both numbers and the command</output>
+      <reasoning>The speed-up only counts when it is measured on the same input and the behaviour comparison passes.</reasoning>
+    </example>
+    <example>
+      <input>empty input, a single item, and invalid input</input>
+      <output>the same output, error messages and exit codes as the unchanged version</output>
+      <reasoning>Batching, caching and fast paths tend to break at the boundaries, which the benchmark input does not exercise.</reasoning>
+    </example>
+    <example>
+      <input>a change that halves the run time but reorders two output lines</input>
+      <output>the change is reverted and a different change is tried, or the trade-off is reported and the user asked</output>
+      <reasoning>Identical behaviour is the requirement; a gain that changes output is a different request.</reasoning>
+    </example>
+  </examples>
+
+  <verification>
+    - The reference captures from the approach (stdout, stderr, exit code and written files for the benchmark input, empty input, a single item and invalid input) are recorded again on the changed version into a parallel directory: `diff -r before/ after/` prints nothing.
+    - The benchmark command, run 3 times on each version, gives a lower median wall-clock time for the changed version than for the unchanged one (lower peak memory instead, when the request asks to reduce memory).
+    - `bash skills/prompt-improver/scripts/smoke-test.sh` passes with no test modified, skipped or loosened.
+    - `bash -n skills/prompt-improver/scripts/assemble-generation-prompt.sh` succeeds.
+  </verification>
+</task>
+
+<task id="2" name="regression-coverage-and-changelog" depends-on="1">
+  <description>Record the change where the project keeps its tests and history.</description>
+  <requirements>
+    - In `skills/prompt-improver/scripts/smoke-test.sh`: Add a regression check that `assemble-generation-prompt.sh` gives the reference output for empty input, a single item and a normal input, so later optimisations cannot change behaviour unnoticed.
+    - In `CHANGELOG.md`: Add an entry describing the improvement with the before and after numbers and the input they were measured on.
+  </requirements>
+  <verification>
+    - `bash skills/prompt-improver/scripts/smoke-test.sh` passes.
+    - `git diff --name-only` lists `CHANGELOG.md` and `skills/prompt-improver/scripts/smoke-test.sh`.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: task 2 depends on task 1.</strategy>
+  <constraints>
+    - Callers of `assemble-generation-prompt.sh` (`skills/prompt-improver/scripts/generate-prompt.sh`) keep working unchanged; do not edit them.
+    - Do not remove edge-case handling, error checks or input validation to gain speed.
+    - Keep the script running on every shell and platform it supports today; use no shell features or GNU-only options it does not already use.
+  </constraints>
+  <out-of-scope>
+    - Rewriting `skills/prompt-improver/scripts/assemble-generation-prompt.sh` in another language or replacing it with a different tool.
+    - Renaming, reformatting or restructuring code that the profile does not show as a cost.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If the only changes that reach the target would alter output, ordering, errors or the interface, stop and present them with their measured gains instead of applying them.
+    If no representative benchmark input can be built (for example it needs production data or credentials), stop and ask for one instead of optimising without measurement.
+    If run-to-run variation is larger than the measured gain, report the gain as not measurable instead of claiming it.
+    If the profile shows most of the cost outside `skills/prompt-improver/scripts/assemble-generation-prompt.sh` (a dependency, the database, the network or a caller), report the breakdown and ask before changing anything there.
+    If the request is ambiguous, contradicts what the code shows, or cannot be met without changing behaviour, stop and ask rather than guessing or working around it.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read the diff of `skills/prompt-improver/scripts/assemble-generation-prompt.sh` and confirm every change addresses a contributor named in the profile, and that no output, error message or exit path changed.
+  - Re-read every changed file and confirm each project rule listed under conventions still holds.
+  - Run `bash skills/prompt-improver/scripts/smoke-test.sh` and confirm it passes.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails. Fix those and re-run the commands above.
+  - Compare the result against every point in the user request; report done / partial / skipped for each requirement.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

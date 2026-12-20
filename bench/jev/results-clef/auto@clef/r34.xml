@@ -1,0 +1,121 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill under skills/prompt-improver/, plus mcp/ (a stateless TypeScript Cloudflare Worker that calls no model and stores no state) and site/ (an Astro + shadcn/ui info page). CI runs `bash tests/smoke-test.sh`; the MCP server checks with `cd mcp && npm ci && npm run typecheck && npm test`.</project>
+  <scope>A database migration that permanently deletes user accounts that are inactive and older than two years. The deterministic context shows no database, ORM, migrations directory or user-account model in this repository, and CLAUDE.md describes the MCP server as stateless.</scope>
+  <conventions>User-facing changes get a CHANGELOG.md entry. Bash scripts must run on Bash 3.2, use `printf '%s\n'` rather than `echo`, and use POSIX grep classes.</conventions>
+  <desired-behavior>A reviewed, reversible-until-run migration that removes only accounts that meet both conditions (inactive, and older than two years), with dependent rows handled explicitly. It ships with a dry-run count before any delete.</desired-behavior>
+</context>
+
+<done>A migration file exists in the project's migration framework, its dry run prints the number of matching accounts without deleting anything, its tests prove that only accounts meeting both conditions are removed, and the project's test and typecheck commands exit 0.</done>
+
+<assumptions>
+  <assumption status="confirmed">The migration deletes user accounts that are both inactive and older than two years (source: the request).</assumption>
+  <assumption status="ask" category="scope">Which codebase and database hold the user accounts? This repository shows no users table, ORM or migrations directory. Likely: a separate application repository, or a store you plan to add to mcp/ (for example D1).</assumption>
+  <assumption status="ask" category="terminology">What counts as "inactive" and "older than two years"? Likely: no login for 2 years, measured from `last_login_at` (with never-logged-in accounts counted from `created_at`), or: the account was created more than 2 years ago and has had no login in the last 2 years.</assumption>
+  <assumption status="default" category="atomicity">Hard delete in batches of 1,000 rows, each batch in its own transaction. Reason: a single transaction over a large table holds locks too long, and per-batch commits allow a partial run to resume safely.</assumption>
+  <assumption status="default" category="failure-handling">Dependent rows (sessions, tokens, user-owned records) are handled by the existing foreign-key rules. Where no rule exists, the migration stops and reports the table rather than deleting orphans or cascading. Reason: silent cascades are the most likely cause of unintended data loss.</assumption>
+  <assumption status="default" category="ranges">The two-year cutoff is computed once at run start in UTC as `now() - interval '2 years'`, and the same value is used for both the dry run and the delete. Reason: a moving cutoff makes the dry-run count differ from the deleted count.</assumption>
+  <assumption status="default" category="failure-handling">The down migration cannot restore deleted rows. It is a documented no-op, and a backup or export step runs before the delete. Reason: hard deletes are irreversible.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase in tiers, and stop once the target is known:
+  - Read CLAUDE.md and AGENTS.md, plus any nested agent instruction files in the repository that holds user accounts.
+  - One batch of targeted searches for the user model, the migrations directory and the migration tool (for example: a `users` table definition, `migrations/`, `wrangler.toml` d1_databases, an ORM config).
+  - Read two existing migrations and copy their naming, transaction and test pattern.
+  - Look up the migration tool's documentation for irreversible migrations and batch deletes (source: the tool's official docs). Record the doc URL and the tool version.
+  Record the findings before task 1 starts: the migration tool, the users table name, the activity column, and every foreign key that references users.
+</research>
+
+<task id="1" name="locate-user-store">
+  <description>Confirm where user accounts live and which columns define activity and age, before writing any delete.</description>
+  <requirements>
+    - Name the users table, the activity column (for example last_login_at), the creation column, and every table with a foreign key to users, together with its ON DELETE rule.
+    - If no user store exists in this repository, report that and stop this spec at this task.
+  </requirements>
+  <verification>
+    - Print the file paths that define the users table and each referencing foreign key, and confirm each path exists with `test -f`.
+  </verification>
+  <risk_level>low</risk_level>
+</task>
+
+<task id="2" name="delete-inactive-accounts-migration" depends-on="1">
+  <description>Write the migration with a dry-run mode, batched deletes, and a pre-delete export.</description>
+  <approach>
+    Commit before editing:
+    - Selection is one SQL predicate shared by the dry run and the delete. Do not use two queries that could drift apart.
+    - Batched deletes keyed by primary key, not one unbounded DELETE. The unbounded form locks the table and cannot resume after a failure.
+  </approach>
+  <requirements>
+    - Dry-run mode prints the cutoff timestamp and the count of matching accounts, and deletes nothing.
+    - Before deleting, export the matching account ids (and the rows, if the framework supports it) to a file outside the database.
+    - Delete in batches of 1,000, each batch in its own transaction, and log the cumulative count after each batch.
+    - The down migration is an explicit no-op with a comment stating that the rows cannot be restored.
+  </requirements>
+  <acceptance_criteria>
+    - WHEN the migration runs in dry-run mode, the migration SHALL print the matching count and leave the users row count unchanged.
+    - WHEN an account has had no activity for more than 2 years and was created more than 2 years ago, the migration SHALL delete it.
+    - IF an account has activity within the last 2 years, THEN the migration SHALL keep it.
+    - IF an account was created within the last 2 years, THEN the migration SHALL keep it, even when it has never logged in.
+    - IF a referencing table has no ON DELETE rule, THEN the migration SHALL exit non-zero before deleting any row, and name that table.
+  </acceptance_criteria>
+  <examples>
+    <example>
+      <input>Created 2022-01-10, last login 2023-03-01, run on 2026-12-20</input>
+      <output>Deleted</output>
+      <reasoning>Both conditions hold: the account is older than the 2024-12-20 cutoff, and its last activity is before the cutoff.</reasoning>
+    </example>
+    <example>
+      <input>Created 2021-05-01, last login 2025-11-02</input>
+      <output>Kept</output>
+      <reasoning>The account is old, but it was active after the cutoff, so it is not inactive.</reasoning>
+    </example>
+    <example>
+      <input>Created 2025-06-01, never logged in</input>
+      <output>Kept</output>
+      <reasoning>The account is inactive but not older than two years. This edge case is why the predicate requires both conditions.</reasoning>
+    </example>
+  </examples>
+  <verification>
+    - Run the migration's tests against a seeded test database containing the three example accounts. Confirm that exactly one is deleted.
+    - Run the dry run against the test database and confirm that the users row count before and after is identical.
+    - Run the project's test command (in this repository: `bash tests/smoke-test.sh`) and confirm exit 0.
+  </verification>
+  <risk_level>high</risk_level>
+</task>
+
+<execution>
+  <strategy>Sequential. Task 2 depends on the schema facts found in task 1.</strategy>
+  <constraints>
+    - CRITICAL: Do not run the delete against any non-test database. Deleted accounts cannot be recovered without a backup, so only the dry run and the tests run during this work.
+    - Use one shared predicate for selection. Do not hand-write a second WHERE clause for the dry run.
+    - Do not add ON DELETE CASCADE to existing foreign keys to make the delete succeed. Report the table instead.
+    - Tests check correctness: implement the general logic, and do not delete, skip or loosen existing assertions to get a pass. If a test is wrong, report it instead of changing it.
+  </constraints>
+  <out-of-scope>
+    - Scheduling the migration as a recurring job.
+    - Emailing users before deletion.
+    - Soft-delete columns or schema changes to the users table.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If no user store exists in the repository, or the definition of "inactive" cannot be expressed from the existing columns, name that once and continue with every part that is not blocked. Do not invent a users table or an activity column.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read every changed file, including the migration, its tests and CHANGELOG.md. Confirm there are no placeholders, no empty down-migration body without its comment, and no unbounded DELETE.
+  - Run the project's typecheck (in mcp/: `npm run typecheck`) if TypeScript changed.
+  - Run `bash tests/smoke-test.sh` and the migration's tests.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, and how to show that it fails.
+  - Report the status of each acceptance criterion: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed: (include where you looked for the user store)
+</check>

@@ -1,0 +1,58 @@
+<context>
+  <project>Pure-Bash Agent Skill (prompt-improver) with a TypeScript Cloudflare Worker in mcp/ and an Astro site in site/. No build step for the skill.</project>
+  <scope>README.md at the repo root, install section only.</scope>
+  <conventions>Keep the root README short; deep prompting material stays in skills/prompt-improver/references/ (source: AGENTS.md). Update CHANGELOG.md only for user-facing changes (source: CLAUDE.md).</conventions>
+  <current-behavior>The install section of README.md contains a typo.</current-behavior>
+  <desired-behavior>The typo is corrected and nothing else in README.md changes.</desired-behavior>
+</context>
+
+<done>git diff shows only the corrected typo line(s) in the install section of README.md, and bash tests/smoke-test.sh exits 0.</done>
+
+<assumptions>
+  <assumption status="confirmed">The file is README.md at the repo root and the typo is in its install section (source: the request, top-level layout).</assumption>
+  <assumption status="default" category="terminology">The typo is a misspelled word, a broken command, or a wrong path inside the install section. Read the section and fix the clear error. Reason: the request names the section but not the word.</assumption>
+  <assumption status="default" category="scope">Fix only typos in the install section, even if others appear elsewhere in README.md. List any others under Found. Reason: the request scopes the fix to one section.</assumption>
+  <assumption status="default" category="scope">No CHANGELOG.md entry for a README typo. Reason: it is not a user-facing behaviour change.</assumption>
+</assumptions>
+
+<task id="1" name="fix-readme-install-typo">
+  <description>Read the install section of README.md, find the typo, and correct it in place.</description>
+  <requirements>
+    - Read README.md and locate the install section heading.
+    - If the typo is inside a command, path, or skill name, check the correct spelling against the repo (for example skills/prompt-improver/, plugins/prompt-improver/, .claude-plugin/marketplace.json) before changing it.
+    - Change only the misspelled text. Do not reflow, reword, or reformat surrounding lines.
+  </requirements>
+  <verification>
+    - Run `git diff --stat` and confirm only README.md changed.
+    - Run `git diff README.md` and confirm every changed line is in the install section and differs only by the typo fix.
+    - If a command or path was corrected, confirm the referenced path exists with `ls` on that path.
+    - Run `bash tests/smoke-test.sh` and confirm exit 0.
+  </verification>
+</task>
+
+<execution>
+  <constraints>
+    - Do not edit files under skills/prompt-improver/ or the plugins/ symlink; the fix is README.md only.
+    - Do not "improve" the install instructions beyond the typo; content changes there are out of scope.
+  </constraints>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If the install section has no clear typo, or has several candidates and it is unclear which one is meant, name that once, fix any unambiguous misspellings, and list the uncertain ones under Unconfirmed. Do not rewrite the section.
+  </escape>
+</execution>
+
+<check>
+  - Re-read README.md's install section and confirm the fix is present and no other text changed.
+  - Run `bash tests/smoke-test.sh` and confirm exit 0.
+  - Review the diff. List only merge-blocking problems: file, line, why it is wrong, how to show it fails.
+  - Report status for each requirement: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

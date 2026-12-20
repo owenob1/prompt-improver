@@ -1,0 +1,13 @@
+Gathered deterministic project context (4478 bytes).
+Using backend: claude via host CLI (claude) (model: opus)
+Trying backend: claude (model: opus)
+Account/org limit on 'claude' — skipping remaining models on this CLI.
+Trying next available generator CLI…
+Headless generation failed after trying: claude/opus 
+=== HOST_BOUNCE:RATE_LIMITED ===
+tried: claude/opus 
+failure_kind: rate_limit
+instruction: The host agent (this CLI session) MUST complete the user's original request in-session.
+Do NOT re-run headless generation in a loop. Do NOT treat the block below as the improved prompt.
+Optionally do a brief light improve yourself, then execute (or plan) the raw request.
+=== END_HOST_BOUNCE ===

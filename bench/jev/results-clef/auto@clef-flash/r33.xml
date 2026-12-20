@@ -1,0 +1,96 @@
+<context>
+  <project>Pure-Bash Agent Skill under skills/prompt-improver/ (no build step), plus mcp/ (TypeScript Cloudflare Worker serving the skill's rules over MCP) and site/ (Astro + shadcn/ui info page served by that Worker at /). Top-level dirs: bench/, docs/, mcp/, plugins/, site/, skills/, tests/.</project>
+  <scope>Behaviour-preserving cleanup. The area is not named in the request; see assumptions.</scope>
+  <conventions>
+    - Bash 3.2 compatible: no mapfile, no ${var,,}, guard possibly-empty arrays with ${arr[@]+"${arr[@]}"} under set -u.
+    - Use printf '%s\n' and grep … &lt;&lt;&lt;"$VAR" instead of echo "$VAR" | grep. Use POSIX classes ([[:space:]], grep -w), not \s, \b or BRE \|.
+    - jq is optional. Every table in config/runtime-defaults.json has a paired Bash fallback in lib/settings.sh. Change both or neither.
+    - The explicit `if .key == null` boolean reads in load_settings exist because jq's // treats false as missing. They are not redundancy.
+    - lib/settings.sh never assigns SCRIPT_DIR.
+    - gather-context.sh stays fixed-path probes plus git metadata. No recursive find, glob search or index.
+    - mcp/src/validate.ts and mcp/src/assemble.ts are line-for-line ports of validate-prompt.sh and assemble-generation-prompt.sh. mcp/src/generated/pack.ts is generated and gitignored.
+    - plugins/prompt-improver/skills/prompt-improver is a symlink to skills/prompt-improver/. No skill files at the repo root.
+    - generate-prompt.sh exit codes 0–4 and the HOST_BOUNCE: stdout prefix are load-bearing.
+    - SKILL.md and references/ are product text read verbatim by the generator. They are not code to tidy.
+  </conventions>
+</context>
+
+<done>A findings list exists at docs/cleanup-findings.md, every applied item is behaviour-preserving, `bash tests/smoke-test.sh` exits 0, and `cd mcp && npm ci && npm run typecheck && npm test` exits 0.</done>
+
+<assumptions>
+  <assumption status="ask" category="scope">Which part should be cleaned? Likely: the Bash skill scripts under skills/prompt-improver/scripts/, or the whole repo including mcp/, site/ and bench/.</assumption>
+  <assumption status="ask" category="terminology">What does "clean up" cover? Likely: dead code, duplicated helpers and convention violations only, or also structural refactors such as splitting large scripts.</assumption>
+  <assumption status="default" category="behaviour">There is no change to observable behaviour, CLI flags, exit codes, settings keys or the MCP tool surface. Reason: the request asks for cleanup, not features.</assumption>
+  <assumption status="default" category="scope">Out of scope: product text in SKILL.md and references/, library cells in assets/library/, and generated files. Reason: wording changes there alter generator output.</assumption>
+  <assumption status="default" category="atomicity">Use one commit per finding category, with no pushing. Reason: this keeps every change revertable on its own.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase. Stop as soon as the target files are known.
+  - Read CLAUDE.md, AGENTS.md and CONTRIBUTING.md first.
+  - One batch of rg searches inside the confirmed scope covering: `echo "$`, `mapfile`, `${[a-z_]*,,}`, `\\s`, `\\b`, `\\|` in grep patterns, unused functions (rg the definition name, then call sites), and TODO/FIXME.
+</research>
+
+<task id="1" name="audit">
+  <description>Produce a findings list without editing any code.</description>
+  <requirements>
+    - Write docs/cleanup-findings.md. Each entry has: file:line, category (dead-code / duplication / convention-violation / naming / comment-drift), proposed change, risk (low/medium/high), and the test group or test file that covers it.
+    - Mark any item that touches a paired location (a runtime-defaults table plus its Bash fallback, or a script plus its mcp/ port) as "paired" and list both paths.
+  </requirements>
+  <verification>
+    - `git status --porcelain` shows only docs/cleanup-findings.md as new.
+    - `rg -c '^- ' docs/cleanup-findings.md` returns at least 1, or the file states "no findings".
+  </verification>
+</task>
+
+<task id="2" name="apply-low-risk" depends-on="1">
+  <description>Apply the low-risk findings in the confirmed scope. Leave medium and high items listed for the user.</description>
+  <acceptance_criteria>
+    - WHEN `bash tests/smoke-test.sh` runs after the changes, it SHALL exit 0.
+    - WHEN `cd mcp && npm ci && npm run typecheck && npm test` runs, it SHALL exit 0, with mcp/test/validate.test.ts reporting no output drift.
+    - WHEN a cleanup edits validate-prompt.sh or assemble-generation-prompt.sh, the matching line in mcp/src/validate.ts or mcp/src/assemble.ts SHALL change in the same commit.
+  </acceptance_criteria>
+  <verification>
+    - `bash tests/smoke-test.sh` exits 0.
+    - `cd mcp && npm ci && npm run typecheck && npm test` exits 0.
+    - `git diff --stat` lists only files named in docs/cleanup-findings.md.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential. Apply one finding category at a time and run the smoke suite after each.</strategy>
+  <constraints>
+    - Tests check correctness. Do not delete, skip or loosen existing smoke-test or vitest assertions to get a pass. If a test looks wrong, report it instead of changing it.
+    - Do not collapse the jq `== null` boolean checks into `//`.
+    - Do not remove a "redundant" Bash fallback that mirrors a JSON table. jq is optional.
+    - Do not add recursive search to gather-context.sh while consolidating helpers.
+    - Do not reword SKILL.md or references/, and do not edit mcp/src/generated/.
+    - Add a CHANGELOG.md entry only if a change is user-facing.
+  </constraints>
+  <out-of-scope>
+    - New features, dependency bumps, formatter or linter adoption.
+    - Changes to fast_path defaults or Jev library cells.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting a file, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If a cleanup cannot be made without changing behaviour or breaking a paired port, name it once in the findings file, leave it unapplied, and continue with the remaining items. Do not invent a workaround.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read every changed file and confirm there are no placeholders, emptied functions or stray debug output.
+  - Run `bash tests/smoke-test.sh`.
+  - Run `cd mcp && npm ci && npm run typecheck && npm test`.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, and how to show it fails. Fix those and re-run the commands above.
+  - Report status for each finding: applied / deferred / rejected.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

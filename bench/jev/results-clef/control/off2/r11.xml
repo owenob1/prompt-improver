@@ -1,0 +1,86 @@
+<context>
+  <project>Pure-Bash Agent Skill (skills/prompt-improver/), plus mcp/ (TypeScript Cloudflare Worker) and site/ (Astro). Bash 3.2 on macOS and Bash on Ubuntu are both supported in CI.</project>
+  <scope>Every reference to the Bash function `normalize_model_id`. It is most likely defined in skills/prompt-improver/scripts/lib/settings.sh and called from scripts/generate-prompt.sh, the backend scripts, smoke tests and docs. Locate the definition and call sites in research. Do not assume these locations.</scope>
+  <conventions>
+    - lib/settings.sh uses the `pi_` prefix for public helpers (for example `pi_is_safe_model_id`) and `_PI_*` for its own variables. It must never assign `SCRIPT_DIR`.
+    - Each table lookup has a paired hardcoded Bash fallback. `_builtin_normalize_model_id` is a separate function that contains the target name as a substring.
+    - plugins/prompt-improver/skills/prompt-improver is a symlink to skills/prompt-improver/. Edit only the canonical files.
+    - Full suite: `bash tests/smoke-test.sh`. MCP: `cd mcp && npm ci && npm run typecheck && npm test`.
+  </conventions>
+</context>
+
+<done>`git grep -nw normalize_model_id` prints nothing, every former call site now calls `pi_normalize_model_id`, `_builtin_normalize_model_id` is untouched, and `bash tests/smoke-test.sh` exits 0.</done>
+
+<assumptions>
+  <assumption status="confirmed">The target is the exact whole identifier `normalize_model_id` (source: the request).</assumption>
+  <assumption status="default" category="scope">Names that only contain the string are left unchanged: `_builtin_normalize_model_id`, `normalizeModelId` in mcp/, and anything already prefixed `pi_`. Reason: the request names one Bash identifier, and the `_builtin_` fallback is a separate function in a deliberate pair.</assumption>
+  <assumption status="default" category="compatibility">No deprecated `normalize_model_id` alias is kept. Reason: the function is internal to the skill's scripts. If research finds it documented as user-callable in README or references/, report that under Found.</assumption>
+  <assumption status="default" category="scope">Past CHANGELOG.md entries are not rewritten. No CHANGELOG entry is added, because this is an internal rename. Current docs (CLAUDE.md, docs/, references/) are updated.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase, in one batch, before editing:
+  - Read CLAUDE.md and AGENTS.md. Both are already summarized above, so only re-read sections you need.
+  - Run `git grep -nw normalize_model_id` and save the list. This is the rename set.
+  - Run `git grep -n normalize_model_id | grep -vw normalize_model_id`. Every line it prints must stay unchanged; save that list too.
+  - Run `git grep -n pi_normalize_model_id` and confirm it prints nothing, so the rename cannot collide with an existing name.
+</research>
+
+<task id="1" name="rename-function">
+  <description>Rename the function definition and every whole-word reference across the repository. Use one scripted replacement; do not edit file by file.</description>
+  <approach>
+    Commit before editing:
+    - Find files with `git grep -lw normalize_model_id`.
+    - In those files, replace with `perl -pi -e 's/(?<![A-Za-z0-9_])normalize_model_id(?![A-Za-z0-9_])/pi_normalize_model_id/g'`.
+    - Rejected alternative: a plain `sed s/normalize_model_id/.../g`. It would turn `_builtin_normalize_model_id` into `_builtin_pi_normalize_model_id`.
+    - This one-off command is not shipped, so the POSIX-class rule for shipped scripts does not apply to it.
+  </approach>
+  <acceptance_criteria>
+    - WHEN `git grep -nw normalize_model_id` runs after the change, the command SHALL print nothing and exit 1.
+    - The definition in lib/settings.sh SHALL read `pi_normalize_model_id()`.
+    - WHEN `git grep -n _builtin_normalize_model_id` runs, it SHALL print exactly the lines it printed before the change.
+    - WHEN `git grep -n pi_pi_` runs, it SHALL print nothing.
+    - WHEN `bash tests/smoke-test.sh` runs, it SHALL exit 0, including groups [2/8] and [9]–[11].
+  </acceptance_criteria>
+  <verification>
+    - `git grep -nw normalize_model_id; echo "exit=$?"` prints only `exit=1`.
+    - `git grep -n pi_normalize_model_id` lists the definition plus every file from the research rename set.
+    - Compare `git grep -n normalize_model_id | grep -vw normalize_model_id` with the saved list. They must match, apart from the new `pi_` lines.
+    - `git diff --stat` shows no path under plugins/.
+    - `bash tests/smoke-test.sh` exits 0.
+    - If any file under mcp/ changed, run `cd mcp && npm ci && npm run typecheck && npm test` and confirm it exits 0.
+  </verification>
+</task>
+
+<execution>
+  <constraints>
+    - Touch only the identifier. Do not reformat, reorder or "tidy" the surrounding code.
+    - Leave `_builtin_normalize_model_id` and its `case` table exactly as they are.
+    - Tests check correctness. Do not delete, skip or loosen smoke-test assertions to get a pass. If a test hardcodes the old name as an expectation, update that name only.
+  </constraints>
+  <out-of-scope>
+    - Renaming other unprefixed helpers in lib/settings.sh.
+    - Adding a compatibility shim.
+    - Changes to mcp/ TypeScript identifiers.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If `pi_normalize_model_id` already exists, or the old name appears in a user-facing settings or override contract, name it once under Found. Continue with the rest of the rename. Do not invent an alias scheme.
+  </escape>
+</execution>
+
+<check>
+  - Re-read every changed file around each replaced line. Confirm no `_builtin_pi_`, no `pi_pi_`, and no partial edits.
+  - Run `bash tests/smoke-test.sh`. Also run the mcp commands if mcp/ changed.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails.
+  - Report status for each acceptance criterion: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

@@ -1,0 +1,93 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill, plus `mcp/` (a TypeScript Cloudflare Worker that serves the skill over MCP) and `site/` (an Astro + shadcn/ui info page served by that Worker at `/`). No typecheck, test or build command was detected at the repo root.</project>
+  <scope>Unknown. The request names a date picker but no file. The deterministic context does not show one. The likely candidates are `site/` (shadcn/ui includes a Calendar/DatePicker) or `mcp/`.</scope>
+  <conventions>`mcp/` is generated from the skill. `mcp/src/validate.ts` and `mcp/src/assemble.ts` are ports of the Bash scripts, so do not hand-edit generated code under `mcp/src/generated/`. CI runs `bash tests/smoke-test.sh` and, for `mcp/`, `cd mcp && npm ci && npm run typecheck && npm test`. Update `CHANGELOG.md` for user-facing changes.</conventions>
+  <current-behavior>Users in Australia (UTC+8 to UTC+11) see the previous calendar day in the date picker.</current-behavior>
+  <desired-behavior>The picker shows and returns the calendar day the user selected, or today in their local zone, in every timezone.</desired-behavior>
+</context>
+
+<done>With `TZ=Australia/Sydney`, `TZ=UTC` and `TZ=America/Los_Angeles`, a regression test shows the picker's default and selected date equal to the local calendar day. The test fails on the old code, and the existing suites pass.</done>
+
+<assumptions>
+  <assumption status="confirmed" category="scope">Affected users are in Australia, a positive UTC offset (source: the request).</assumption>
+  <assumption status="default" category="terminology">"Shows yesterday" covers both the initial default value and the value after a selection or a round trip through storage or a URL. Reason: both come from the same UTC/local mix-up, so both get tests.</assumption>
+  <assumption status="default" category="output format">Dates the picker emits stay `YYYY-MM-DD` calendar strings, not instants. Reason: a picked day has no time of day, and serialising it as an instant is the usual cause of this bug.</assumption>
+  <assumption status="ask" category="scope">Where is the date picker? Likely in `site/`, or in a different repository than this one.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase in tiers. Stop as soon as the picker file is known.
+  1. Read `CLAUDE.md` and `AGENTS.md`, which are already summarised above.
+  2. Run one batch: `rg -n -i "datepicker|date-picker|<Calendar|react-day-picker|type=\"date\"" site mcp skills --glob '!node_modules'`
+  3. In the files found, search for `toISOString`, `new Date(`, `Date.parse`, `getUTC`, `toJSON` and any date library imports (date-fns, dayjs, luxon, Temporal).
+  If no date picker exists in this repository, stop and report that. Do not build one.
+</research>
+
+<task id="1" name="fix-off-by-one-local-date">
+  <description>Find where the picker converts between a local calendar day and a UTC instant, and make it keep the local calendar day.</description>
+  <examples>
+    <example>
+      <input>`new Date().toISOString().slice(0, 10)` at 08:00 on 2026-12-20 in Sydney (UTC+11)</input>
+      <output>"2026-12-19" is wrong. Format the date from local fields (`getFullYear`/`getMonth`/`getDate`), or use date-fns `format(d, "yyyy-MM-dd")`.</output>
+      <reasoning>`toISOString` converts to UTC, and local morning in UTC+11 is still the previous day in UTC.</reasoning>
+    </example>
+    <example>
+      <input>`new Date("2026-12-20")` read back with `getDate()` in Los Angeles</input>
+      <output>It returns 19. Parse with `new Date(y, m - 1, d)` or date-fns `parseISO`, which reads a date-only string as local time.</output>
+      <reasoning>A date-only ISO string is parsed as UTC midnight, which is the previous day in a negative offset. Australia hits the mirror case through serialisation, so fix both directions.</reasoning>
+    </example>
+    <example>
+      <input>A picker value stored as a full ISO timestamp that the server compares by instant</input>
+      <output>Leave it, and report it under Found.</output>
+      <reasoning>That value is a deliberate instant, not a calendar day. Changing it alters API semantics beyond this fix.</reasoning>
+    </example>
+  </examples>
+  <approach>
+    Commit before editing:
+    - Represent a picked day as a local calendar date and serialise it as `YYYY-MM-DD` built from local fields. Do not pin `timeZone: "UTC"` on display, because that hides the bug for display and leaves the stored value wrong.
+    - Use a date library already in the package's dependencies. Do not add a new one.
+  </approach>
+  <acceptance_criteria>
+    - WHEN the picker opens with no value under `TZ=Australia/Sydney` at 08:00 local time, the picker SHALL show today's local date.
+    - WHEN the user picks 2026-12-20 under any of the three test zones, the emitted value SHALL equal "2026-12-20".
+    - WHEN a stored "2026-12-20" is loaded back into the picker, the picker SHALL display 20 December 2026.
+  </acceptance_criteria>
+  <verification>
+    - Add a regression test that runs under `TZ=Australia/Sydney`, `TZ=UTC` and `TZ=America/Los_Angeles` with a faked clock. Confirm it fails before the fix and passes after.
+    - For `mcp/`: run `cd mcp && npm ci && npm run typecheck && npm test` and confirm exit 0.
+    - For `site/`: run the package's check, test and build scripts from `site/package.json` and confirm exit 0.
+    - Run `bash tests/smoke-test.sh` and confirm exit 0.
+  </verification>
+</task>
+
+<execution>
+  <constraints>
+    - Fix only the conversion sites the picker uses. Do not change unrelated `Date` usage or server timestamp handling.
+    - Do not set a process-wide `TZ` in app code to mask the bug. `TZ` belongs only in tests.
+    - Tests check correctness. Implement the general logic, and do not delete, skip or loosen existing assertions to get a pass. If a test is wrong, report it instead of changing it.
+  </constraints>
+  <out-of-scope>
+    - Restyling the picker, changing its locale or display format, or adding timezone selection.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user (for example, when no picker exists in this repository), or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If the off-by-one comes from the server or an API contract rather than the picker, name it once, fix the client side that is in scope, and continue. Do not invent a workaround such as adding a day.
+  </escape>
+</execution>
+
+<check>
+  - Re-read every changed file and confirm there are no placeholders and no hardcoded +1 day offsets.
+  - Re-run the verification commands under all three `TZ` values.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails.
+  - Report the status of each acceptance criterion: done / partial / skipped.
+  - Update `CHANGELOG.md`.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed: (include where you searched for the picker)
+</check>

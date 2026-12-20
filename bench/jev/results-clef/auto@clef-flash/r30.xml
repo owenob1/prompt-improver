@@ -1,0 +1,124 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill under `skills/prompt-improver/`, plus `mcp/` (a TypeScript Cloudflare Worker that serves the skill's rules over MCP; stateless, calls no model) and `site/` (an Astro + shadcn/ui info page that the Worker serves at `/`).</project>
+  <scope>Candidate touch points named by the grounding pass: `mcp/src/server.ts`, `site/src/lib/site.ts`, `CHANGELOG.md`. The project context shows no user accounts, password store, session store or database. Confirm this in research before designing anything.</scope>
+  <conventions>
+    - `mcp/` is generated from the skill (`mcp/scripts/pack.mjs`), and `mcp/src/validate.ts` and `mcp/src/assemble.ts` are line-for-line ports of the Bash scripts. Auth work must not drift them.
+    - The MCP server is documented as stateless. Sessions and an admin page would add server-side state, which reverses that design.
+    - Update `CHANGELOG.md` for user-facing changes. Open an issue for large changes (CONTRIBUTING.md).
+  </conventions>
+  <current-behavior>Per CLAUDE.md, there is no login. `/mcp` is a public, stateless MCP endpoint, and `/` is a static info page.</current-behavior>
+  <desired-behavior>Users sign in with Google or GitHub OAuth. Existing password users are moved onto OAuth identities. An admin page lists sessions and can revoke them.</desired-behavior>
+</context>
+
+<done>Research findings and the answers to the open questions are recorded in `docs/auth-plan.md`. If the user then confirms the target, Google and GitHub sign-in work end to end, migrated password users keep their account, an admin can list and revoke sessions, and `bash tests/smoke-test.sh` plus `cd mcp && npm ci && npm run typecheck && npm test` exit 0.</done>
+
+<assumptions>
+  <assumption status="ask" category="scope">This repository has no password users or user store in the gathered context. Which system holds the "existing password users"? Likely: a separate app you will name, or this repo's Worker, which would get new accounts and storage.</assumption>
+  <assumption status="ask" category="failure-handling">How should a password user be migrated? Likely: link the account automatically when the OAuth provider's verified email matches, or require the user to sign in with the password once and then link.</assumption>
+  <assumption status="ask" category="scope">Should `/mcp` stay public and unauthenticated after login is added? Likely: yes, so login gates only the site and the admin page; or MCP clients must also authenticate through OAuth.</assumption>
+  <assumption status="default" category="terminology">An "admin" is a user whose provider email appears in an allowlist held in a Worker secret. Reason: this needs no role table and can be reviewed in one place.</assumption>
+  <assumption status="default" category="atomicity">Revoking a session invalidates it on the next request, not by pushing a logout to an open tab. Reason: this is the simplest correct behaviour on Workers.</assumption>
+  <assumption status="default" category="failure-handling">Password login stays available until every password user has linked an OAuth identity. A later task removes it. Reason: this avoids locking anyone out.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase, in this order, and stop once the target files are known:
+  - Read `CLAUDE.md`, `AGENTS.md` and `CONTRIBUTING.md` for rules about state, issues and changelog entries.
+  - Read `mcp/src/server.ts` and the Worker config in `mcp/` to see the routing, bindings (KV, D1, Durable Objects) and how `/` and `/mcp` are split.
+  - Read `site/src/lib/site.ts` and the `site/` layout to see how pages are built and served.
+  - Run one batch of searches: `rg -n -i "password|session|cookie|auth|user" mcp/src site/src`.
+  Look up before task 1, from the named source:
+  - The current OAuth 2.0 / OIDC authorization-code-with-PKCE flow, scopes, and verified-email claims for Google (source: Google Identity developer docs) and for GitHub (source: GitHub Docs, OAuth apps and the user emails API).
+  - Current Cloudflare guidance for sessions on Workers (KV vs D1 vs Durable Objects, cookie attributes) and any first-party OAuth provider library (source: developers.cloudflare.com and the npm registry via `npm view <pkg> version`).
+  - Current OWASP guidance on session management and account linking (source: OWASP Cheat Sheet Series).
+  Record the pinned versions with the date checked, and the source URLs, in `docs/auth-plan.md` before task 1 starts.
+</research>
+
+<task id="1" name="auth-plan">
+  <description>Write `docs/auth-plan.md`. It records the research findings, the answers to the open questions, and a design for the target system: the storage binding, the session cookie, the account-linking rule and admin authorization.</description>
+  <requirements>
+    - Include a "Current state" section that cites the files read and states whether any user or password store exists in this repo.
+    - Include each pinned package version, the date checked, and the source URL.
+    - Include a data model for users, identities (provider, provider_user_id, verified email), sessions and the admin allowlist.
+    - State the effect on the "stateless MCP server" design and on `/mcp` access.
+  </requirements>
+  <verification>
+    - `test -f docs/auth-plan.md && grep -c "http" docs/auth-plan.md` prints a number of 1 or more.
+    - `grep -n -i "stateless" docs/auth-plan.md` returns a match.
+  </verification>
+</task>
+
+<task id="2" name="oauth-login" depends-on="1">
+  <description>Add Google and GitHub sign-in to the system chosen in task 1.</description>
+  <acceptance_criteria>
+    - WHEN a user completes the Google or GitHub flow with a verified email, the Worker SHALL set an HttpOnly, Secure, SameSite=Lax session cookie and redirect to `/`.
+    - IF the `state` or PKCE verifier does not match, THEN the Worker SHALL return 400 and create no session.
+    - IF the provider returns no verified email, THEN the Worker SHALL refuse the sign-in with a quoted error message and create no session.
+    - WHERE `/mcp` stays public (per the answer to the open question), a `tools/list` call without a cookie SHALL return 200.
+  </acceptance_criteria>
+  <verification>
+    - `cd mcp && npm ci && npm run typecheck && npm test` exits 0, including new tests for each criterion above.
+  </verification>
+</task>
+
+<task id="3" name="password-migration" depends-on="2">
+  <description>Link existing password users to an OAuth identity using the rule confirmed in the open question.</description>
+  <acceptance_criteria>
+    - WHEN a password user signs in with OAuth and the linking rule is met, the system SHALL attach the identity to the existing user id and SHALL NOT create a second user.
+    - IF two users share one email, THEN the system SHALL refuse to auto-link and report the conflict.
+    - The migration SHALL be re-runnable: a second run SHALL change 0 rows.
+  </acceptance_criteria>
+  <verification>
+    - A test seeds one password user, signs in through a stubbed provider, and asserts that the user count is unchanged and one identity row exists.
+  </verification>
+</task>
+
+<task id="4" name="admin-sessions" depends-on="2">
+  <description>Add an admin page that lists active sessions (user, provider, created, last seen) and revokes one or all sessions for a user.</description>
+  <acceptance_criteria>
+    - IF a requester is not on the admin allowlist, THEN the admin route SHALL return 403.
+    - WHEN an admin revokes a session, the next request that uses that cookie SHALL be treated as signed out.
+    - Revoke actions SHALL require POST with a CSRF token. A GET request SHALL NOT change state.
+  </acceptance_criteria>
+  <verification>
+    - `cd mcp && npm test` covers the 403 case, the revoke case and the CSRF rejection.
+    - `bash tests/smoke-test.sh` exits 0.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Run sequentially, starting with research and task 1. Tasks 2 to 4 start only after the user answers the open questions. Keep the checklist in TASKS.md.</strategy>
+  <constraints>
+    - Store OAuth client secrets and the admin allowlist in Worker secrets, never in the repo or in `mcp/src/generated/`.
+    - Do not change `mcp/src/validate.ts` or `mcp/src/assemble.ts`, or the Bash scripts they port. Auth is a separate module.
+    - Do not put user data or session data in anything the MCP tools return.
+    - Tests check correctness. Implement the general logic, and do not delete, skip or loosen existing assertions to get a pass. If a test is wrong, report it instead of changing it.
+  </constraints>
+  <out-of-scope>
+    - Removing password login (this is a later task).
+    - Adding OAuth providers other than Google and GitHub.
+    - Changing the skill's Bash generator or the fast path.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop after task 1 if the open questions are unanswered. Also stop before deleting data, running a migration against production storage, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If research shows this repo has no password users, name that once in `docs/auth-plan.md` and in the report. Then continue with the plan for the system the user names. Do not invent a user table so that task 3 has something to migrate.
+  </escape>
+</execution>
+
+<check>
+  - Re-read every changed file, and confirm there are no placeholders, empty handlers or hard-coded secrets.
+  - Run `cd mcp && npm ci && npm run typecheck && npm test`.
+  - Run `bash tests/smoke-test.sh`.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails.
+  - Confirm that `CHANGELOG.md` has an entry if user-facing behaviour changed.
+  - Report status for each requirement: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

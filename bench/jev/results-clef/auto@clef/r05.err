@@ -1,0 +1,16 @@
+fast-path: jev L1 2634ms, prior cache, L1b 1464ms — triage=rough cell=bugfix.script fit=true target=skills/prompt-improver/scripts/gather-context.sh multi=0.0101 clarity=1.3306 risk=0.1997 complexity=0.8635
+fast-path: compiled bugfix.script: 37/51 items, 14 dropped by guards or slots; gaps=0 valid=true warnings=3
+fast-path: tier A: compiled from bugfix.script in 3056ms (L0 155ms, Jev 2674ms)
+PASS: task blocks found (2)
+PASS: all tasks have verification (2/2)
+PASS: check block present
+PASS: typecheck/static-analysis command found
+PASS: escape clause present
+PASS: done line present
+PASS: stops block present
+WARN: no <assumptions> block — list the gaps the request leaves open, each confirmed, default or ask
+PASS: check block re-reads changed files
+WARN: prompt exceeds 120 lines (125) without phasing
+WARN: UI-related task missing visual verification requirement
+
+VALIDATION: PASS (3 warning(s))

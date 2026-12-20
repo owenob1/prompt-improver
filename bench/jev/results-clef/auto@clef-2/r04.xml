@@ -1,0 +1,138 @@
+<context>
+  <project>A pure-Bash Agent Skill (no build step, no package manager, no compiled code), plus `mcp/`, a TypeScript Cloudflare Worker that serves the skill's rules over MCP, and `site/`, the Astro + shadcn/ui info page that worker serves at `/`. It takes a vague coding request and rewrites it into a structured XML spec by shelling out to a *separate* coding CLI (`claude`, `grok`, `codex`, `gemini`, …) headlessly, then hands the result back to the host agent to execute.</project>
+  <scope>
+    - `skills/prompt-improver/scripts/validate-prompt.sh` (the file to change)
+    - `CHANGELOG.md`
+    - `skills/prompt-improver/scripts/smoke-test.sh`
+    - `mcp/src/validate.ts` (likely affected; confirm before editing)
+  </scope>
+  <current-behavior>`skills/prompt-improver/scripts/validate-prompt.sh`: validates a generated XML prompt for required structural elements. Reported symptom: no check block found on big prompts even though there is one. The reported text `no check block found` appears in `skills/prompt-improver/scripts/validate-prompt.sh`; start from the place that produces it.</current-behavior>
+  <desired-behavior>After the fix, `validate-prompt.sh` no longer shows the reported symptom for the input that triggered it, and produces the result that its usage text, documentation or tests describe. After the fix, check block found. Inputs that work correctly today produce exactly the same output, side effects and exit status after the fix.</desired-behavior>
+  <conventions>
+    - Use `grep … &lt;&lt;&lt;"$VAR"` (see `_pi_text_matches` / `_in`) and `printf '%s\n'` — `echo` eats a request that is literally `-n`.
+    - `mcp/src/validate.ts` is a line-for-line port of `validate-prompt.sh`: change both together, and `mcp/test/validate.test.ts` fails on any output drift (it also runs every ```xml example in the references).
+    - `validate-prompt.sh` enforces a subset of this mechanically (requires `&lt;task&gt;`, matching `&lt;verification&gt;` per task, a `&lt;check&gt;` block with file re-read; warns on vague adjectives, emphasis saturation above 20%, missing `&lt;escape&gt;`, UI tasks without visual verification).
+    - This repository packages prompt-improver as an [Agent Skill](https://agentskills.io/).
+    - Canonical skill lives in `skills/prompt-improver/`.
+    - Offline checks: `bash tests/smoke-test.sh`.
+  </conventions>
+  <user-request>
+    validate-prompt.sh says 'no check block found' on big prompts even though there is one
+  </user-request>
+</context>
+
+<done>After the fix, `validate-prompt.sh` no longer shows the reported symptom for the input that triggered it, and produces the result that its usage text, documentation or tests describe.</done>
+
+<task id="1" name="fix-validate-prompt">
+  <description>Find and fix the root cause of the reported defect in `skills/prompt-improver/scripts/validate-prompt.sh`, so the symptom no longer occurs and inputs that already work behave exactly as today. Reported symptom: no check block found on big prompts even though there is one.</description>
+
+  <approach>
+    Commit before editing:
+    - Before editing, reproduce the symptom: find the smallest invocation (command, input or function call) that shows it, and record the actual output, error text and exit status.
+    - Include `validate-prompt.sh` in the reproduction, and also run the nearest variant without it, to confirm which part of the input causes the defect.
+    - Read the full error or stack trace from the reproduction: note the file, the line, and the value that was missing, empty or of an unexpected type at that point.
+    - Fix the first line whose behaviour is wrong (the root cause), not the place where the symptom becomes visible. State the root cause in one sentence before editing.
+    - Search `skills/prompt-improver/scripts/validate-prompt.sh` for the same construct as the root cause (other uses of the same variable, call or pattern) and list every occurrence with the same defect; fix each one or record why it is left alone.
+    - Add the reproduction as a regression case in `skills/prompt-improver/scripts/smoke-test.sh` before fixing, and confirm it fails against the unchanged code.
+    - Check the other callers at the same sizes, and list each one that gives a false negative: lines 119, 126, 131, 140 and 144 (`-q`), the `-o`/`-c` uses at lines 146, 175, 185, 187 and 198, and the `sed` here-strings at lines 155, 233 and 257. Line 229 repeats the same `<check` test as line 98. If line 98 fails while line 229 passes on one input, the cause is not the pattern, so record that before choosing a fix.
+    - Design decision to settle before editing: fix `_in` once, or fix only line 98. Recommended is to fix `_in`, because every caller shares it and a per-site change leaves the same false negatives in the `warn` paths. Keep its flag semantics for `-q`, `-c`, `-o`, `-w`, `-i` and `-E`, and keep the repo rule against `echo "$VAR" | grep`.
+    - Whichever way you fix it, `_in` must still return 0 on a match and 1 on no match when called inside `if`, `!` and `&&` under `set -euo pipefail`. A grep error (exit 2) must not be turned into "no match" by adding `|| true` or widening the existing `2>/dev/null`.
+    - Line 59 passes `$PROMPT` into `awk` through a here-string too. Run it at the sizes from the sweep and confirm `TASK_COUNT`, `VERIFIED_TASKS` and `CRITERIA_TASKS` are correct on a large prompt. If they are wrong, that is a separate defect to report, not to fix here.
+    - `mcp/src/validate.ts` ports line 98 and the `_in` tests. Open it and check whether the TypeScript has the same large-input behaviour. Edit it only if it does, and then run `mcp/test/validate.test.ts` to confirm there is no output drift.
+  </approach>
+
+  <requirements>
+    <group name="behaviour">
+      - The recorded reproduction no longer shows the reported symptom when run against the fixed `skills/prompt-improver/scripts/validate-prompt.sh`.
+      - The reproduction no longer shows the symptom: no check block found on big prompts even though there is one.
+      - Inputs involving `validate-prompt.sh` produce the correct result; inputs without it behave exactly as today.
+    </group>
+    <group name="compatibility">
+      - Output, side effects and exit status for inputs that do not trigger the defect are unchanged.
+      - The interface of `validate-prompt.sh` (arguments, options, function signatures, return values) stays the same, unless the defect is in the interface itself.
+    </group>
+    <group name="errors">
+      - The input that triggers the defect is valid: the fix processes it correctly and does not reject, skip or truncate it to avoid the failure.
+      - The fix does not hide errors: no catch-all exception handler, ignored exit status or silenced stderr is added around the failing code.
+    </group>
+  </requirements>
+
+  <examples>
+    <example>
+      <input>the smallest input that reproduces the reported defect</input>
+      <output>the correct result, as stated in the request or described by the code's usage text, documentation or tests, with no trace of the reported symptom</output>
+      <reasoning>This is the reported case; the fix is judged first on it.</reasoning>
+    </example>
+    <example>
+      <input>an input that worked correctly before the change</input>
+      <output>the same output, side effects and exit status as before the fix</output>
+      <reasoning>A fix that changes working behaviour trades one defect for another.</reasoning>
+    </example>
+    <example>
+      <input>a different input that takes the same code path as the reproduction (another value of the same kind, or the same value in another position)</input>
+      <output>also correct, without a special case for the reported value</output>
+      <reasoning>Fixing the root cause covers the whole class of inputs; special-casing the reported value leaves the rest broken.</reasoning>
+    </example>
+  </examples>
+
+  <verification>
+    - Re-run the reproduction recorded before the fix: the symptom no longer occurs, and the output and exit status match the expected result.
+    - Run `validate-prompt.sh` on one input that worked before the fix, before and after the change: output and exit status are identical (compare them with `diff`, expect no differences).
+    - `git diff --stat` lists `skills/prompt-improver/scripts/validate-prompt.sh` and only the companion test and changelog files, nothing else.
+    - Re-running the reproduction prints no `no check block found`.
+    - With only the fix reverted (`git stash push -- skills/prompt-improver/scripts/validate-prompt.sh`), `bash skills/prompt-improver/scripts/smoke-test.sh` fails on the new regression case; after `git stash pop` it passes.
+    - `bash skills/prompt-improver/scripts/smoke-test.sh` passes, including the new regression case.
+    - `bash -n skills/prompt-improver/scripts/validate-prompt.sh` succeeds.
+    - `npm run typecheck` succeeds.
+  </verification>
+</task>
+
+<task id="2" name="regression-coverage-and-changelog" depends-on="1">
+  <description>Record the change where the project keeps its tests and history.</description>
+  <requirements>
+    - In `skills/prompt-improver/scripts/smoke-test.sh`: Add a regression case that runs the reproduction input and asserts the corrected result; name it after the symptom, not after the fix.
+    - In `CHANGELOG.md`: Add a Fixed entry describing the symptom users saw and which inputs it affected.
+  </requirements>
+  <verification>
+    - `bash skills/prompt-improver/scripts/smoke-test.sh` passes.
+    - `git diff --name-only` lists `CHANGELOG.md` and `skills/prompt-improver/scripts/smoke-test.sh`.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: task 2 depends on task 1.</strategy>
+  <constraints>
+    - Callers of `validate-prompt.sh` (`bench/jev/authoring/validate-cell.sh`, `bench/run.sh`, `skills/prompt-improver/scripts/compile/pipeline.sh`, `skills/prompt-improver/scripts/generate-prompt.sh`) keep working unchanged; do not edit them to fit the fix.
+    - Change only what the fix needs: no refactoring, renaming or reformatting of unrelated code in `skills/prompt-improver/scripts/validate-prompt.sh`.
+    - Do not add new dependencies to fix this defect.
+  </constraints>
+  <out-of-scope>
+    - New options, features or behaviour beyond correcting the reported defect.
+    - Performance work and unrelated defects found along the way; list them in the final summary instead of fixing them.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If the request is ambiguous, contradicts what the code shows, or the fix would change behaviour for inputs that work today, stop and ask rather than guessing or working around it.
+    If the symptom cannot be reproduced with the current code, stop and report what was tried (commands, inputs, environment) instead of changing code on speculation.
+    If the root cause is in a dependency, the runtime or a file other than `skills/prompt-improver/scripts/validate-prompt.sh`, report where it is and ask before changing that code or adding a workaround in `skills/prompt-improver/scripts/validate-prompt.sh`.
+    If an existing test asserts the current wrong behaviour, or other code relies on it, list them and ask before changing that behaviour; do not edit test expectations to make them pass.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read the diff of `skills/prompt-improver/scripts/validate-prompt.sh`: every changed line serves the fix, every occurrence listed in the approach is fixed or has a recorded reason, and no error is silenced or input rejected to hide the symptom.
+  - Re-read every changed file and confirm each project rule listed under conventions still holds.
+  - Run `bash skills/prompt-improver/scripts/smoke-test.sh` and confirm it passes.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails. Fix those and re-run the commands above.
+  - Compare the result against every point in the user request; report done / partial / skipped for each requirement.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

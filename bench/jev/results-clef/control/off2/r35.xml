@@ -1,0 +1,100 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill under skills/prompt-improver/, plus mcp/ (a TypeScript Cloudflare Worker that serves the skill's rules over MCP and is documented as stateless) and site/ (the Astro + shadcn/ui info page that the Worker serves at /). CI runs on GitHub Actions. Workers Builds handles deploys.</project>
+  <scope>Rotate the production database credentials and move every consuming service to the new credentials. The repository context names no database, connection string, ORM or secret store. The database and most of its consumers probably live outside this repository.</scope>
+  <conventions>
+    - Full suite: `bash tests/smoke-test.sh`. MCP server: `cd mcp && npm ci && npm run typecheck && npm test`.
+    - Do not commit secrets. Credentials belong in the platform secret store, such as Worker secrets or CI secrets, and never in tracked files or CHANGELOG.md.
+  </conventions>
+  <current-behavior>Every production service connects to the database with the current credential.</current-behavior>
+  <desired-behavior>Every production service connects with a new credential. The old credential is revoked, and no service fails to connect along the way.</desired-behavior>
+</context>
+
+<done>Every consumer listed in the inventory connects with the new credential, the old credential is revoked and a login attempt with it is rejected, and no tracked file in the repository contains either credential.</done>
+
+<assumptions>
+  <assumption status="confirmed">The work touches production and the change is outward-facing (source: the request).</assumption>
+  <assumption status="ask" category="scope">Which database and environment is this, and where does it run? Likely: a managed Postgres/MySQL instance used by a separate application, or a Cloudflare binding (D1/Hyperdrive) attached to the mcp/ Worker.</assumption>
+  <assumption status="ask" category="scope">What does "all services" cover, and where do they read the credential from? Likely: Worker secrets plus GitHub Actions secrets, or an external secret manager (Vault, AWS Secrets Manager, Doppler, 1Password).</assumption>
+  <assumption status="default" category="atomicity">Rotate with an overlap window: create a second credential, cut each service over, verify it, and only then revoke the old one. Reason: a single in-place password change breaks every service that has not yet been updated.</assumption>
+  <assumption status="default" category="failure-handling">If any service fails to connect with the new credential, roll that service back to the old credential and stop before revoking. Reason: the old credential still works during the overlap window.</assumption>
+  <assumption status="default" category="scope">Rotate only the application credentials, not the admin/root credential. Reason: the request says "services". The admin credential can be a separate task.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase, cheapest search first:
+  - Read CLAUDE.md and AGENTS.md (already summarised above). Then run one batch of targeted searches: `git grep -nIiE 'DATABASE_URL|DB_(USER|PASS|PASSWORD|HOST)|postgres(ql)?://|mysql://|d1_databases|hyperdrive' -- . ':!bench/corpus.jsonl'`, plus a check of mcp/ Worker config and .github/workflows/ for secret names.
+  - If nothing matches, record "no database consumer in this repository". The inventory then comes from the user's answers, not from this tree.
+  Look up before task 2, from the named source:
+  - How the identified database engine or provider supports a second concurrent credential, or a dual-password grace period (source: that provider's official docs).
+  - The command that sets a secret on each consumer platform, for example `wrangler secret put` and `gh secret set` (source: Cloudflare Workers docs, GitHub CLI manual).
+  Record the source URLs, and the date checked, in the inventory.
+</research>
+
+<task id="1" name="inventory-consumers">
+  <description>Build the inventory of the database, the credential, and every consumer. Change nothing yet.</description>
+  <requirements>
+    - For each consumer, list: service name, where the credential is stored (secret name and platform), how the consumer picks up a change (redeploy, restart, hot reload), and the command that proves it connects.
+    - Write the inventory to ROTATION.md at the repo root. It holds secret names only, never secret values. ROTATION.md stays uncommitted unless the user asks.
+  </requirements>
+  <verification>
+    - Run the `git grep` from the research block. Confirm every match is listed in ROTATION.md or marked as not a production consumer.
+    - Run `git grep -nIE '(postgres(ql)?|mysql)://[^:/@[:space:]]+:[^@[:space:]]+@'`. Confirm there are no matches, meaning no credential is embedded in tracked files.
+  </verification>
+  <risk_level>low</risk_level>
+</task>
+
+<task id="2" name="rotate-with-overlap" depends-on="1">
+  <description>Create the new credential, cut each consumer over one at a time, then revoke the old credential.</description>
+  <acceptance_criteria>
+    - WHEN a consumer is redeployed with the new secret, its connectivity check SHALL succeed (exit 0 or HTTP 200 on its health endpoint).
+    - IF any consumer's check fails, THEN the executor SHALL restore the old secret for that consumer, confirm that consumer's check succeeds again, and leave the old credential active.
+    - WHEN every consumer in ROTATION.md passes on the new credential, a login attempt with the old credential SHALL be rejected after revocation.
+  </acceptance_criteria>
+  <requirements>
+    - Steps, in order: (1) create the new credential with the same grants as the old one; (2) for each consumer, update the secret, redeploy or restart it, and run its check; (3) revoke the old credential; (4) re-run every check.
+    - Pass secret values through stdin or the platform's secret prompt. Do not pass them as command-line arguments, and do not echo them into logs.
+  </requirements>
+  <verification>
+    - Re-run each consumer check from ROTATION.md after revocation. Confirm that all of them pass.
+    - Run a client login with the old credential, such as `psql` or `mysql`. Confirm it is rejected.
+    - If any file in this repository changed, run `bash tests/smoke-test.sh` and `cd mcp && npm ci && npm run typecheck && npm test`. Confirm that both exit 0.
+  </verification>
+  <risk_level>high</risk_level>
+</task>
+
+<execution>
+  <strategy>Sequential. Cut consumers over one at a time so a failure points to a single service. Keep the checklist and the per-consumer status in ROTATION.md.</strategy>
+  <risk_assessment>
+    Creating a credential, and updating one consumer during the overlap window, are reversible and narrow. Proceed once the user has approved the inventory.
+    Revoking the old credential is irreversible and wide. Confirm with the user first, and show the all-green check results.
+  </risk_assessment>
+  <constraints>
+    - CRITICAL: Do not revoke or change the old credential until every consumer in ROTATION.md has passed its check on the new one. Revoking early takes production down for every consumer that has not been migrated.
+    - CRITICAL: Do not write a credential value into a tracked file, a commit message, a CI log or the final report. Committed secrets are effectively public and would force another rotation.
+    - Tests check correctness. Do not delete, skip or loosen existing assertions to get a pass. If a test is wrong, report it.
+  </constraints>
+  <out-of-scope>
+    - Admin/root credential rotation, database schema changes, and changing which services have database access.
+    - Adding a secret manager or a new dependency.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop after task 1 and show the inventory. Stop before revoking the old credential. Stop before deleting data, force-pushing, or writing outside this repository, except for the secret-store updates the user approved.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If the provider cannot hold two credentials at once, name that once and propose a maintenance-window plan for the user to approve. Do not invent a workaround, such as sharing one secret across environments.
+  </escape>
+</execution>
+
+<check>
+  - Re-read every changed file, and confirm it holds no placeholders and no credential values. If no repository files changed, state that.
+  - Run `bash tests/smoke-test.sh`, and `cd mcp && npm ci && npm run typecheck && npm test` if mcp/ changed.
+  - Review the diff for merge blockers only: a leaked secret, or a consumer reading a renamed secret that does not exist. Give the file, the line, why it is wrong, and how to show it fails.
+  - Report status for each consumer and each requirement: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed: (include where you searched for consumers)
+</check>

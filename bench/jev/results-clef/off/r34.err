@@ -1,0 +1,17 @@
+Gathered deterministic project context (4478 bytes).
+Using backend: claude via host CLI (claude) (model: opus)
+Trying backend: claude (model: opus)
+PASS: task blocks found (2)
+PASS: all tasks have verification (2/2)
+PASS: check block present
+WARN: no typecheck command found — add tsc/mypy/cargo check when the project is typed, or note N/A for script-only repos
+PASS: escape clause present
+PASS: done line present
+PASS: stops block present
+PASS: assumptions block present
+WARN: 3 open questions in <assumptions> — ask the user before carrying out the spec
+PASS: check block re-reads changed files
+WARN: check block missing typecheck or explicit N/A verification
+WARN: UI-related task missing visual verification requirement
+
+VALIDATION: PASS (4 warning(s))

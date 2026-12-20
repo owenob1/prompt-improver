@@ -1,0 +1,118 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill under `skills/prompt-improver/`, plus `mcp/` (a TypeScript Cloudflare Worker that serves the skill's rules over MCP and is stateless) and `site/` (an Astro + shadcn/ui info page that the Worker serves at `/`). The deterministic context does not show a user store, a password login, sessions or an admin area anywhere in this repository.</project>
+  <scope>OAuth login (Google, GitHub), migration of existing password users, and an admin page for managing sessions. The request names no target app, so Phase 1 finds it before any code is written.</scope>
+  <phase>Phase 1 of 3: Locate, research and design</phase>
+  <conventions>
+    - Commands: `bash tests/smoke-test.sh` (full suite, what CI runs); `cd mcp && npm ci && npm run typecheck && npm test` (MCP worker, CI job `mcp`).
+    - `CLAUDE.md` says `mcp/` is stateless, calls no model, and is generated from the skill. Adding auth state to it changes that design.
+    - Record user-facing changes in `CHANGELOG.md`.
+  </conventions>
+</context>
+
+<done>`docs/investigations/oauth-migration-design.md` names the codebase that holds the password users, pins the OAuth facts with sources and dates, states the migration and session-admin design, and lists the Phase 2 and 3 task list. No other file changed.</done>
+
+<assumptions>
+  <assumption status="confirmed">Providers are Google and GitHub; existing password users are migrated; an admin page manages sessions (source: the request).</assumption>
+  <assumption status="ask" category="scope">Which codebase holds the password users and sessions? This repo shows none: `mcp/` is stateless and `site/` is a static page. Likely: a separate app repo, or new accounts to be added to the `mcp/` Worker.</assumption>
+  <assumption status="ask" category="atomicity">How do password users move to OAuth? Likely: link on first OAuth login when the provider-verified email matches, keeping the password as a fallback for a set period; or force every user to re-register and drop passwords.</assumption>
+  <assumption status="default" category="failure-handling">An OAuth login whose email is unverified by the provider never auto-links to an existing account. Reason: auto-linking unverified email allows account takeover.</assumption>
+  <assumption status="default" category="scope">The admin page lists active sessions (user, provider, created, last seen, IP or user agent if stored) and can revoke one session or all of a user's sessions. Access requires an admin role checked server-side. Reason: the minimum that "manage sessions" implies.</assumption>
+  <assumption status="default" category="output-format">The design doc goes in `docs/investigations/`, next to `jev-v2-architecture.md`. Reason: the existing home for design investigations.</assumption>
+</assumptions>
+
+<research>
+  Look up before task 1, from the named source, and record the date checked:
+  - Google OAuth 2.0 / OpenID Connect web-server flow: endpoints, scopes for email and profile, the `email_verified` claim, PKCE support (source: Google Identity developer docs).
+  - GitHub OAuth app vs GitHub App for user login, the authorize and token endpoints, and how to read verified emails (`/user/emails`) (source: GitHub Docs, REST API reference).
+  - If the target is the Cloudflare Worker: where session state can live (KV, D1, Durable Objects) and their consistency tradeoffs for revocation (source: Cloudflare Workers docs).
+  - Current guidance on OAuth state, PKCE, redirect URI validation and account linking (source: OWASP cheat sheets, RFC 9700 OAuth 2.0 Security Best Current Practice).
+  - Any maintained OAuth library for the target stack, with its pinned version (source: the package registry, `npm view <pkg> version`).
+  Explore the codebase, cheapest first:
+  - Read `CLAUDE.md` and `AGENTS.md`, then one batch of targeted searches for `password`, `session`, `login`, `auth` across `mcp/src/` and `site/`. Stop once the user store is found or shown absent.
+</research>
+
+<task id="1" name="locate-user-store">
+  <description>Find where password users and sessions live, or confirm they are not in this repository.</description>
+  <requirements>
+    - Report each file that hashes passwords, stores users, or issues sessions, with its path and the storage it uses.
+    - If none exist here, say so with the searches run, and mark the target codebase as Blocked on me.
+  </requirements>
+  <verification>
+    - `rg -n -i 'password|session|oauth' mcp/src site/src` and record the output (empty output is a valid finding)
+    - `git status --porcelain` shows no changes
+  </verification>
+</task>
+
+<task id="2" name="write-design" depends-on="1">
+  <description>Write the design doc that Phases 2 and 3 implement.</description>
+  <approach>
+    Commit before editing:
+    - Flow: authorization code with PKCE and a signed `state` for both providers. Not the implicit flow.
+    - Identity: a `(provider, provider_user_id)` row linked to one user. Matching on email alone is the rejected alternative, because emails change and can be unverified.
+    - Sessions: server-side records that can be revoked. Stateless JWTs are rejected because the admin page has to revoke a session immediately.
+  </approach>
+  <requirements>
+    - Sections: target codebase, pinned research facts with URLs and dates, data model changes, migration plan with rollback, session model, admin page routes and authorization, and the Phase 2 and Phase 3 task list.
+    - The migration plan lists what happens to a password user with no Google or GitHub account.
+    - Each `ask` assumption above appears as an open question until the user answers it.
+  </requirements>
+  <examples>
+    <example>
+      <input>Password user alice@example.com signs in with Google; Google reports email_verified=true</input>
+      <output>Link the Google identity to Alice's account and start a session</output>
+      <reasoning>The provider vouches for ownership of the email, so linking does not let a stranger take the account.</reasoning>
+    </example>
+    <example>
+      <input>GitHub login whose primary email matches bob@example.com but is unverified on GitHub</input>
+      <output>Refuse to link; ask Bob to sign in with his password first and link from settings</output>
+      <reasoning>An unverified email is a claim, not proof. Auto-linking it is the account takeover path.</reasoning>
+    </example>
+    <example>
+      <input>Admin revokes all sessions for a user who is mid-request</input>
+      <output>The next request from that user gets a 401 and the login page</output>
+      <reasoning>Server-side session records make revocation take effect at the next lookup. Nothing waits for a token to expire.</reasoning>
+    </example>
+  </examples>
+  <verification>
+    - `test -f docs/investigations/oauth-migration-design.md` exits 0
+    - `grep -c 'https://' docs/investigations/oauth-migration-design.md` returns at least 4 (one source per research question)
+    - `bash tests/smoke-test.sh` exits 0
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential. Task 2 depends on what task 1 finds.</strategy>
+  <constraints>
+    - Write no code in this phase. Phase 1 changes only the design doc.
+    - Do not add auth state to `mcp/` without the user choosing it. `CLAUDE.md` defines that server as stateless.
+    - Store client secrets in environment variables or Worker secrets in the design, never in a committed file.
+  </constraints>
+  <out-of-scope>
+    - Other OAuth providers, SSO/SAML, MFA, and password reset changes.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If the password users live outside this repository, name that once, finish the research and the provider-side design, and leave the target-specific sections marked blocked. Do not invent a user store in this repo to fill the gap.
+  </escape>
+  <next-phase>
+    Phase 2 will implement OAuth login and the migration in the target codebase. Phase 3 will build the admin sessions page, revocation, tests, and the `CHANGELOG.md` entry.
+  </next-phase>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read `docs/investigations/oauth-migration-design.md` and confirm no placeholders remain except the marked open questions.
+  - Run `git status --porcelain` and confirm the design doc is the only change.
+  - Run `bash tests/smoke-test.sh`.
+  - Review the diff. List only merge-blocking problems: file, line, why it is wrong, how to show it fails.
+  - Report status for each requirement: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed: (include where you looked)
+</check>

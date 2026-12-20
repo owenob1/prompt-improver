@@ -1,0 +1,132 @@
+<context>
+  <project>Pure-Bash Agent Skill (skills/prompt-improver/), plus mcp/ (TypeScript Cloudflare Worker serving the skill over MCP) and site/ (Astro + shadcn/ui info page that the worker serves at /). React is used by site/ through the Astro React integration and shadcn/ui components.</project>
+  <scope>site/package.json, its lockfile, site/components.json, and any site/ source that breaks under React 19. Also mcp/package.json only if it declares react or @types/react.</scope>
+  <conventions>
+    - Installable skill content lives only under skills/prompt-improver/. This upgrade does not touch it.
+    - The worker serves the site build at / and the MCP endpoint at /mcp; /mcp must keep working.
+    - Update CHANGELOG.md for user-facing changes.
+    - Full suite: `bash tests/smoke-test.sh`. MCP checks: `cd mcp && npm ci && npm run typecheck && npm test`.
+  </conventions>
+  <current-behavior>site/ is believed to depend on React 18 (react, react-dom, @types/react, @types/react-dom).</current-behavior>
+  <desired-behavior>site/ builds and renders on the current stable React 19.x, with matching type packages and a compatible @astrojs/react, and the worker still serves the page and /mcp.</desired-behavior>
+</context>
+
+<done>Every package.json under site/ and mcp/ that declares react pins react, react-dom, @types/react and @types/react-dom at the same 19.x line, the site build and typecheck exit 0, `bash tests/smoke-test.sh` exits 0, and `cd mcp && npm ci && npm run typecheck && npm test` exits 0.</done>
+
+<assumptions>
+  <assumption status="confirmed">Target is React 19 from React 18 (source: the request).</assumption>
+  <assumption status="default" category="scope">Only site/ uses React; mcp/ is changed only if its package.json declares react. Reason: CLAUDE.md describes mcp/ as a stateless Worker and site/ as the Astro + shadcn/ui page.</assumption>
+  <assumption status="default" category="version">Use the latest stable 19.x on npm at execution time, not a canary or 20.x. Reason: the request names 19.</assumption>
+  <assumption status="default" category="dependencies">Upgrade @astrojs/react and shadcn/ui-related packages (e.g. Radix primitives) only as far as React 19 compatibility requires; do not upgrade Astro's major version. Reason: keeps the change a React upgrade, not a stack refresh.</assumption>
+  <assumption status="default" category="failure-handling">If site/ is already on React 19, report that and change nothing. Reason: no work to do.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase first (stop once the target files are known):
+  - Read site/package.json: record react, react-dom, @types/react, @types/react-dom, @astrojs/react, astro versions, the scripts (build, check/typecheck, dev), and which lockfile exists (package-lock.json, pnpm-lock.yaml, yarn.lock, bun.lockb).
+  - Read mcp/package.json and confirm whether react appears in it.
+  - Read site/components.json and .github/workflows/ci.yml to see how CI installs and builds site/.
+  - One batch of searches in site/: `rg -n "forwardRef|defaultProps|propTypes|ReactDOM.render|findDOMNode|useFormState|element.ref|string ref" site --glob '!node_modules'`.
+  Look up, from the named source:
+  - Current stable react and react-dom 19.x version (source: `npm view react version`, `npm view react-dom version`).
+  - Matching @types/react and @types/react-dom 19.x (source: `npm view @types/react version`).
+  - The @astrojs/react version that supports React 19 for the Astro major in use (source: @astrojs/react changelog / `npm view @astrojs/react peerDependencies`).
+  - React 19 breaking changes and the official codemods (source: react.dev "React 19 Upgrade Guide"; `npx codemod@latest react/19/migration-recipe` and `npx types-react-codemod@latest preset-19`).
+  Record pinned versions with the date checked and the source URLs before task 2 starts.
+</research>
+
+<task id="1" name="audit-react-usage">
+  <description>Establish where React is declared and which site/ code uses APIs removed or changed in React 19.</description>
+  <requirements>
+    - List every package.json that declares react or react-dom with its current version.
+    - List each file hit from the deprecated-API search with the API it uses.
+    - List peer-dependency constraints from @astrojs/react and Radix/shadcn packages that cap React below 19.
+  </requirements>
+  <verification>
+    - `grep -n '"react' site/package.json mcp/package.json` output is recorded in the report.
+    - `cd site && npm ls react react-dom` (or the pnpm/yarn equivalent for the detected lockfile) output is recorded.
+  </verification>
+</task>
+
+<task id="2" name="upgrade-dependencies" depends-on="1">
+  <description>Bump React and its type packages to the pinned 19.x, plus the minimum compatible @astrojs/react, using the package manager that owns the existing lockfile.</description>
+  <requirements>
+    - Set react, react-dom, @types/react, @types/react-dom to the pinned 19.x versions.
+    - Bump @astrojs/react and any Radix/shadcn package only when its peer range excludes React 19.
+    - Regenerate the existing lockfile with the same package manager; do not add a second lockfile.
+  </requirements>
+  <acceptance_criteria>
+    - WHEN `npm ls react` (or equivalent) runs in site/, the tool SHALL report a single react 19.x with no "invalid" or "UNMET PEER" lines.
+    - IF a dependency's peer range still excludes React 19 after the bump, THEN the report SHALL name the package and its peer range.
+  </acceptance_criteria>
+  <verification>
+    - `cd site && npm ls react react-dom @types/react` shows only 19.x.
+    - `git status --short` shows exactly one lockfile changed in site/.
+  </verification>
+</task>
+
+<task id="3" name="fix-breaking-changes" depends-on="2">
+  <description>Run the official codemods, then fix remaining type and build errors in site/.</description>
+  <requirements>
+    - Run the React 19 migration recipe and the types-react preset-19 codemod against site/src only.
+    - Fix remaining errors: implicit `children` on props types, `useRef` requiring an argument, removed global `JSX` namespace (use `React.JSX`), removed `defaultProps` on function components, `ReactDOM.render` → `createRoot`.
+    - Keep forwardRef where codemods leave it working; do not hand-rewrite shadcn components beyond what the build needs.
+  </requirements>
+  <acceptance_criteria>
+    - WHEN the site's typecheck script runs, it SHALL exit 0.
+    - WHEN the site's build script runs, it SHALL exit 0 and write the static output to the directory the worker serves.
+  </acceptance_criteria>
+  <verification>
+    - `cd site && npm run build` exits 0 (use the build script name recorded in task 1).
+    - `cd site && npx astro check` exits 0 with 0 errors (or the site's own check script if one exists).
+    - Run the site locally (`npm run dev` or `npm run preview`) and open / at 1280px and 375px in Playwright; screenshot both and confirm no console errors about React.
+  </verification>
+</task>
+
+<task id="4" name="regression-and-changelog" depends-on="3">
+  <description>Confirm the rest of the repo is unaffected and record the change.</description>
+  <requirements>
+    - Add a CHANGELOG.md entry naming the React 19 upgrade and any bumped companion packages with versions.
+  </requirements>
+  <verification>
+    - `bash tests/smoke-test.sh` exits 0.
+    - `cd mcp && npm ci && npm run typecheck && npm test` exits 0.
+    - `grep -n "React 19" CHANGELOG.md` matches.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: 1 → 2 → 3 → 4. Each step depends on the previous step's results.</strategy>
+  <constraints>
+    - Do not upgrade the Astro major version, Tailwind major version, or MCP SDK as part of this change; report them if React 19 forces it.
+    - Do not use `--force` or `--legacy-peer-deps` to silence peer conflicts; resolve them or report them.
+    - Do not touch skills/, plugins/, bench/, or the MCP request handling in mcp/src.
+    - Tests check correctness: implement the general fix, and do not delete, skip or loosen existing assertions to get a pass; if a test is wrong, report it instead of changing it.
+  </constraints>
+  <out-of-scope>
+    - Adopting new React 19 features (Actions, use(), Server Components).
+    - Restyling the site or regenerating shadcn components from scratch.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If a required package has no React 19-compatible release, name it once with its peer range and continue with every other part of the upgrade. Do not fork, patch node_modules, or pin a pre-release as a workaround.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read every changed file (package.json files, lockfile diff summary, changed site/ sources, CHANGELOG.md) and confirm no placeholders or commented-out code.
+  - Run `cd site && npx astro check` and the site build script.
+  - Run `bash tests/smoke-test.sh` and `cd mcp && npm ci && npm run typecheck && npm test`.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails. Fix those and re-run the commands above.
+  - Report status for each requirement: done / partial / skipped, including each pinned version with its source and date checked.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

@@ -1,0 +1,104 @@
+<context>
+  <project>Pure-Bash Agent Skill (no build step) plus `mcp/`, a TypeScript Cloudflare Worker. Bash 3.2 (macOS) and Linux are both supported; CI runs Ubuntu and macOS.</project>
+  <scope>`skills/prompt-improver/scripts/assemble-generation-prompt.sh` only. Its callers are `skills/prompt-improver/scripts/generate-prompt.sh` and `skills/prompt-improver/scripts/smoke-test.sh`. Usage: `assemble-generation-prompt.sh "raw request" [project-context-file]`.</scope>
+  <conventions>
+    - `mcp/src/assemble.ts` is a port of this assembler, and `mcp/scripts/pack.mjs` runs the real script. Any change to the output breaks the port, so the output stays byte-identical.
+    - Bash 3.2: no `mapfile`, no `${var,,}`, and no `${arr[@]}` on a possibly-empty array under `set -u`. Use POSIX grep classes only, with no `\s`, `\b` or BRE `\|`.
+    - Use `printf '%s\n'` instead of `echo "$user_text"`, and `grep … <<<"$VAR"` instead of `echo | grep`. Do not pipe large strings into `grep -q` under `pipefail`.
+  </conventions>
+  <current-behavior>One run takes about 400ms, as reported by the user. The input and machine for that number are unknown.</current-behavior>
+  <desired-behavior>Same stdout, stderr, exit code and side effects for every input, with a measurably lower median wall-clock time.</desired-behavior>
+</context>
+
+<done>A before/after benchmark (median of 5 runs each, same command and machine) shows lower wall-clock time, `diff -r before/ after/` over the reference captures prints nothing, and `bash tests/smoke-test.sh` and the mcp tests pass.</done>
+
+<assumptions>
+  <assumption status="confirmed">The target file is `skills/prompt-improver/scripts/assemble-generation-prompt.sh` (source: the request).</assumption>
+  <assumption status="default" category="scope">Output stays byte-identical, including the order of sections and Unicode Tag stripping. Reason: `mcp/src/assemble.ts` and its tests depend on it.</assumption>
+  <assumption status="default" category="ranges">No numeric target is set. Success is a measured reduction reported as before and after medians. Reason: the request gives only the current 400ms.</assumption>
+  <assumption status="default" category="scope">Measure the script invoked directly, not the whole `generate-prompt.sh` run. Reason: the request names this script.</assumption>
+</assumptions>
+
+<task id="1" name="baseline-and-profile">
+  <description>Capture reference behaviour and timing from the unchanged script, then profile where the time goes.</description>
+  <requirements>
+    - Create a `git worktree` of HEAD as the reference copy.
+    - Capture stdout, stderr and the exit code into `before/<case>/` for each case: a normal request; a request with a context file as the second argument; no arguments (usage path); the literal request `-n`; a request containing Unicode Tag characters (U+E0000–U+E007F); a context-file path that does not exist.
+    - Benchmark with `cd skills/prompt-improver && TIMEFORMAT=%R; for i in 1 2 3 4 5; do time bash scripts/assemble-generation-prompt.sh "add a health check endpoint" >/dev/null; done` and record the median.
+    - Profile with `bash -x` plus `PS4='+ $EPOCHREALTIME '`, or by timing each stage. Count the subshells and external processes (`cat`, `sed`, `grep`, `awk`, `jq`, `$(...)`) per run, and especially any inside loops.
+    - List the top contributors, each with its measured share.
+  </requirements>
+  <verification>
+    - `ls before/` shows one directory per case, each with stdout, stderr and exit files.
+    - The profile lists each contributor with its share in milliseconds or percent.
+  </verification>
+</task>
+
+<task id="2" name="optimise" depends-on="1">
+  <description>Cut the largest measured contributors without changing behaviour.</description>
+  <approach>
+    Commit before editing:
+    - Replace per-item process spawns (for example reading each reference file with `$(cat …)` or running sed/grep inside loops) with Bash builtins or single batched calls that Bash 3.2 supports.
+    - Change one contributor at a time. After each change, re-run the benchmark and the reference diff.
+    - Rejected alternative: a cache of the assembled prompt. It adds invalidation state for a call that runs once per request.
+  </approach>
+  <acceptance_criteria>
+    - WHEN each reference case runs on the changed script, the script SHALL produce stdout, stderr and an exit code identical to `before/`, so that `diff -r before/ after/` prints nothing.
+    - WHEN the benchmark command runs 5 times on each version, the changed version SHALL have a lower median than the unchanged one.
+    - IF the script is run with no arguments, THEN it SHALL print the same usage text to stderr and exit with the same code as before.
+  </acceptance_criteria>
+  <verification>
+    - `bash -n skills/prompt-improver/scripts/assemble-generation-prompt.sh` exits 0.
+    - `diff -r before/ after/` prints nothing.
+    - `bash tests/smoke-test.sh` exits 0.
+    - `cd mcp && npm ci && npm run typecheck && npm test` exits 0 (this covers `assemble.ts` parity).
+  </verification>
+</task>
+
+<task id="3" name="changelog" depends-on="2">
+  <description>Record the improvement.</description>
+  <requirements>
+    - Add a `CHANGELOG.md` entry with the before and after medians, the benchmark command, and the machine and OS.
+  </requirements>
+  <verification>
+    - `git diff CHANGELOG.md` shows the entry with both numbers.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: the baseline comes first, because the reference captures and timings must come from the unchanged script.</strategy>
+  <constraints>
+    - Do not edit `generate-prompt.sh`, `smoke-test.sh` or `mcp/src/assemble.ts`.
+    - Use no GNU-only options and no tools the script does not already use; it must still run on Bash 3.2 and BSD userland.
+    - Do not drop Unicode Tag stripping, argument validation or the usage path to gain speed.
+    - Tests check correctness: implement the general logic, and do not delete, skip or loosen existing assertions to get a pass. If a test is wrong, report it.
+  </constraints>
+  <out-of-scope>
+    - Rewriting the script in another language.
+    - Changing reference file contents under `references/`.
+    - Restyling code the profile does not show as a cost.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If the remaining gains need an output or interface change, name each one once with its measured gain and do not apply it. If most of the cost is outside this script (for example in `bash` startup or a sourced lib), report the breakdown. If run-to-run variation is larger than the gain, report the gain as not measurable.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read the diff of `assemble-generation-prompt.sh` and confirm every change maps to a profiled contributor.
+  - Re-read the `CHANGELOG.md` entry.
+  - Run `bash tests/smoke-test.sh` and `cd mcp && npm run typecheck && npm test`.
+  - Re-run `diff -r before/ after/`.
+  - Review the diff for merge-blocking problems only: file, line, why it is wrong, and how to show it fails.
+  - Report each requirement as done, partial or skipped, along with the before and after medians.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

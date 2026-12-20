@@ -1,0 +1,89 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill under skills/prompt-improver/, plus mcp/ (TypeScript Cloudflare Worker serving the skill over MCP) and site/ (Astro + shadcn/ui info page). No Stripe dependency is listed in the project context.</project>
+  <scope>The retry and fallback behaviour of the headless generator call: the model cascade and CLI fallback loop in scripts/generate-prompt.sh, failure classification in scripts/lib/settings.sh (is_account_limit_failure, is_model_retryable_failure, is_rate_limit_message_only), the per-attempt timeout and exit-code mapping in scripts/lib/backend-common.sh, and the limit_detection, model_fallback_chains and cascade_scan_order tables in config/runtime-defaults.json (all paths relative to skills/prompt-improver/).</scope>
+  <conventions>
+    - From CLAUDE.md: an account-level limit skips the rest of the current CLI and moves to the next preferred_backends entry; a retryable failure walks the model cascade on the same CLI.
+    - Limit messages can arrive with exit 0, so output is sniffed even on success, on both stdout and stderr.
+    - Exit 3 (HOST_BOUNCE:RATE_LIMITED / NO_HEADLESS) hands the work back to the host. This contract is load-bearing and is not up for change in this task.
+    - jq is optional: every table has a Bash fallback, so the real behaviour is the union of the JSON table and the fallback case.
+  </conventions>
+</context>
+
+<done>A comparison report in the reply maps each Stripe-recommended retry practice to the repo's equivalent (with file:line), marks it matches / differs / not applicable, cites a Stripe source URL for every recommendation, and no files in the repository have changed.</done>
+
+<assumptions>
+  <assumption status="default" category="terminology">"Our retry strategy" means the generator retry path: model cascade, CLI fallback, limit classification and per-attempt timeout. Reason: it is the only retry logic CLAUDE.md describes; if mcp/ has its own retries, include them in a separate row group.</assumption>
+  <assumption status="default" category="scope">"The Stripe SDK" means stripe-node plus Stripe's general API docs on errors, idempotency and rate limits. Reason: mcp/ is TypeScript; other Stripe SDKs share the same documented policy.</assumption>
+  <assumption status="default" category="output format">Deliverable is a comparison table and a short list of recommended changes in the reply, with no code edits. Reason: the request asks to compare, not to change.</assumption>
+  <assumption status="default" category="applicability">Practices tied to Stripe's HTTP API (Idempotency-Key, Stripe-Should-Retry header, 409 handling) are compared by intent: what the repo does for the same concern, or "not applicable" with a reason. Reason: the generator is a CLI subprocess, not an HTTP client.</assumption>
+</assumptions>
+
+<research>
+  Look up before task 1, from the named source:
+  - What stripe-node does by default for retries: maxNetworkRetries default, which failures it retries (network errors, 409, 429, 5xx), backoff formula, jitter, maximum delay, and whether it honours Stripe-Should-Retry and Retry-After (source: stripe-node README and lib source on GitHub, current release tag).
+  - Stripe's guidance on idempotency keys and safe retries (source: docs.stripe.com/api/idempotent_requests and docs.stripe.com/error-low-level).
+  - Stripe's guidance on rate-limit (429) handling and backoff (source: docs.stripe.com/rate-limits).
+  Explore the codebase, in tiers:
+  - Read CLAUDE.md, then the four files named in scope.
+  - One batch of targeted searches: rg -n "retry|backoff|sleep|cascade" skills/prompt-improver/scripts mcp/src. Stop once the retry sites are known.
+  Record the stripe-node version, the date checked, and each source URL before task 1 starts.
+</research>
+
+<task id="1" name="map-current-retry-behaviour">
+  <description>Describe the repo's retry behaviour as it is: what is retried, how many times, with what delay, what ends the loop, and how failures are classified.</description>
+  <requirements>
+    - Cover both the jq path and the Bash fallback path; note any difference between them.
+    - State whether any delay, backoff or jitter exists between attempts, and cite the line, or state that none exists and where you looked.
+    - Cover the exit-0-with-limit-message case and the grok hang_ok case.
+  </requirements>
+  <verification>
+    - rg -n "is_account_limit_failure|is_model_retryable_failure|is_rate_limit_message_only" skills/prompt-improver/scripts/lib/settings.sh returns the three definitions cited in the report
+    - rg -n "sleep" skills/prompt-improver/scripts returns exactly the delay sites cited (or none, matching the report)
+  </verification>
+</task>
+
+<task id="2" name="compare-with-stripe" depends-on="1">
+  <description>Build the comparison table and the recommendations.</description>
+  <requirements>
+    - One row per Stripe practice: Stripe recommendation (with URL), repo behaviour (file:line), verdict matches / differs / not applicable, one-line reason.
+    - Rows at minimum: max retries, retryable vs non-retryable classification, backoff and jitter, server retry hints (Retry-After / Stripe-Should-Retry), idempotency, timeouts.
+    - Recommendations: at most five, each naming the file it would touch and which smoke group ([19]–[24]) would need a new case. Do not implement them.
+  </requirements>
+  <verification>
+    - Every row has a URL and a file:line or an explicit "not applicable" reason
+    - git status --porcelain prints nothing
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: research, then task 1, then task 2.</strategy>
+  <constraints>
+    - Cite Stripe behaviour only from the sources read in research, not from memory; versions and defaults change between releases.
+    - Do not recommend dropping the exit-3 host bounce or the account-limit vs retryable split; frame changes as additions to it.
+    - Do not edit files; this is a read-only comparison.
+  </constraints>
+  <out-of-scope>
+    - Adding Stripe as a dependency or writing Stripe integration code.
+    - Changing retry code, settings tables or smoke tests.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If a Stripe practice has no meaningful counterpart in a CLI-subprocess retry loop, mark it not applicable with the reason once and continue. Do not invent an HTTP-style equivalent.
+  </escape>
+</execution>
+
+<check>
+  - Confirm no files were changed: git status --porcelain prints nothing.
+  - Confirm every Stripe claim carries a source URL and the stripe-node version checked.
+  - Confirm every repo claim carries a file:line that exists.
+  - Report status for each requirement: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed: none
+    Found:
+    Unconfirmed: (include where you looked)
+</check>

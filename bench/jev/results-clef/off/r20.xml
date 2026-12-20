@@ -1,0 +1,80 @@
+<context>
+  <project>Pure-Bash Agent Skill plus a TypeScript Cloudflare Worker (`mcp/`) and an Astro site (`site/`). CI runs on GitHub Actions.</project>
+  <scope>Workflow files under `.github/workflows/`. Known from recent changes: `.github/workflows/ci.yml` and `.github/workflows/publish-tool.yml`.</scope>
+  <conventions>CI runs `bash tests/smoke-test.sh` and the `mcp` job (`cd mcp && npm ci && npm run typecheck && npm test`). CI runs on Ubuntu and macOS. CHANGELOG.md tracks user-facing changes only.</conventions>
+  <current-behavior>Workflows reference an older major of `actions/checkout`.</current-behavior>
+  <desired-behavior>Every `actions/checkout` reference in the workflows uses `v5`. Nothing else in the workflows changes.</desired-behavior>
+</context>
+
+<done>`grep -rn "actions/checkout@" .github/workflows/` shows only `@v5` references (or v5 SHAs), and the rest of each workflow file is unchanged.</done>
+
+<assumptions>
+  <assumption status="confirmed">Target version is `actions/checkout` major v5 (source: the request).</assumption>
+  <assumption status="default" category="scope">Update every workflow in `.github/workflows/`, including `publish-tool.yml`, not only `ci.yml`. Reason: "in CI" most likely means all GitHub Actions workflows, and mixed checkout majors in one repo is drift.</assumption>
+  <assumption status="default" category="output format">Keep each reference's existing pin style: a major tag (`@v4`) becomes `@v5`; a commit SHA becomes the v5 release SHA, with a `# v5.x.y` comment. Reason: changing the pinning policy is outside a version bump.</assumption>
+  <assumption status="default" category="scope">Keep existing `with:` inputs (`fetch-depth`, `persist-credentials`, etc.) unchanged unless v5 removed or renamed one. Reason: the bump should not change checkout behaviour.</assumption>
+  <assumption status="default" category="scope">No CHANGELOG.md entry. Reason: a CI dependency bump is not user-facing.</assumption>
+</assumptions>
+
+<research>
+  Look up before task 1, from the named source:
+  - The latest `actions/checkout` v5 release tag and its commit SHA (source: github.com/actions/checkout releases, or `gh release view --repo actions/checkout`).
+  - Breaking changes in v5 versus the major currently in use, especially the Node runtime and the minimum Actions runner version (source: the v5 release notes and the README in actions/checkout).
+  - Whether any input used in these workflows was removed or renamed in v5 (source: `action.yml` in actions/checkout at the v5 tag).
+  Explore the codebase:
+  - Read every file in `.github/workflows/` and list each `actions/checkout` line with its `with:` inputs.
+  Record the v5 tag, its SHA, the date checked and the source URLs before task 1 starts.
+</research>
+
+<task id="1" name="bump-checkout-v5">
+  <description>Replace every `actions/checkout` reference in `.github/workflows/` with v5, keeping pin style and inputs.</description>
+  <requirements>
+    - Change only the `uses: actions/checkout@...` lines, plus any input v5 removed or renamed.
+    - Keep pin style per reference (tag stays tag, SHA stays SHA with a version comment).
+    - Leave every other action, job, matrix entry and step untouched.
+  </requirements>
+  <acceptance_criteria>
+    - WHEN `grep -rn "actions/checkout@" .github/workflows/` runs, the output SHALL contain only `@v5` tags or the recorded v5 SHA.
+    - WHEN `git diff --stat` runs, the changed files SHALL be limited to `.github/workflows/*.yml`.
+    - IF v5 requires a runner version newer than a self-hosted runner in these workflows, THEN the report SHALL name that job instead of changing `runs-on`.
+  </acceptance_criteria>
+  <verification>
+    - `grep -rn "actions/checkout@" .github/workflows/` — every line shows v5
+    - `grep -rnE "actions/checkout@(v[1-4]|[0-9a-f]{40})" .github/workflows/` — returns nothing except lines carrying the recorded v5 SHA
+    - `git diff -U0 .github/workflows/` — only `uses:` lines (and any researched input rename) appear
+    - `bash tests/smoke-test.sh` — exits 0, confirming nothing outside the workflows moved
+  </verification>
+</task>
+
+<execution>
+  <constraints>
+    - Do not bump other actions (`actions/setup-node`, caches, etc.) in the same change; this request names checkout only.
+    - Do not change `runs-on`, matrices or permissions to accommodate v5; report the conflict instead.
+    - Tests check correctness: do not delete, skip or loosen existing assertions or CI steps to get a pass.
+  </constraints>
+  <out-of-scope>
+    - Switching from tag pins to SHA pins or the reverse.
+    - Adding Dependabot or Renovate configuration.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If v5 removed an input a workflow depends on and there is no documented replacement, name it once, leave that one reference on its current version, and continue with the rest. Do not invent a workaround.
+  </escape>
+</execution>
+
+<check>
+  - Re-read every changed workflow file — confirm valid indentation and that only checkout lines changed.
+  - Run `bash tests/smoke-test.sh`.
+  - No typecheck applies to workflow YAML; the CI run on the pushed branch is the end-to-end check — note it as Unconfirmed if not run.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails.
+  - Report status for each requirement: done / partial / skipped, with the v5 tag, SHA and source URL.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

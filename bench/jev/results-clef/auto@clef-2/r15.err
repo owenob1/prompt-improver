@@ -1,0 +1,21 @@
+fast-path: target from slot subject: skills/prompt-improver/scripts/lib/settings.sh
+fast-path: jev L1 688ms, prior cache, L1b 694ms — triage=rough cell=tests.add fit=true target=skills/prompt-improver/scripts/lib/settings.sh multi=0.0046 clarity=1.7013 risk=0.0882 complexity=1.0566
+fast-path: compiled tests.add: 36/45 items, 9 dropped by guards or slots; gaps=1 valid=true warnings=2
+fast-path: tier B: compiled from tests.add, an LLM writes only approach (augment) (2644ms so far)
+Gathered deterministic project context (4478 bytes).
+fast-path: tier B prompt is 56456 bytes; the LLM writes only the gap sections.
+Using backend: claude via host CLI (claude) (model: sonnet)
+Trying backend: claude (model: sonnet)
+fast-path: tier B merged the gap sections into the compiled spec.
+PASS: task blocks found (1)
+PASS: all tasks have verification (1/1)
+PASS: check block present
+PASS: typecheck/static-analysis command found
+PASS: escape clause present
+PASS: done line present
+PASS: stops block present
+WARN: no <assumptions> block — list the gaps the request leaves open, each confirmed, default or ask
+PASS: check block re-reads changed files
+WARN: UI-related task missing visual verification requirement
+
+VALIDATION: PASS (2 warning(s))

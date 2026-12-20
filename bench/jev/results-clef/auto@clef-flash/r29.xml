@@ -1,0 +1,114 @@
+<context>
+  <project>Astro + shadcn/ui info page in `site/`, served by the Cloudflare Worker in `mcp/`. Tailwind-style CSS variables are assumed from shadcn/ui; confirm by reading the files below.</project>
+  <scope>`site/src/components/ui/button.tsx` (primary variant) and `site/src/styles/global.css` (dark-mode theme tokens). Both paths come from the request analysis; verify they exist before editing.</scope>
+  <current-behavior>In dark mode the primary button's background and text colours have too little contrast.</current-behavior>
+  <desired-behavior>The primary button's label text against its background meets WCAG AA (4.5:1) in dark mode, in the default, hover, focus and disabled states, and light mode is unchanged.</desired-behavior>
+</context>
+
+<done>The primary button label has a contrast ratio of at least 4.5:1 against its background in dark mode in every state, light mode colours are byte-identical to before, and `npm run typecheck` and `bash tests/smoke-test.sh` pass.</done>
+
+<assumptions>
+  <assumption status="confirmed">The defect is the primary button in dark mode only (source: the request).</assumption>
+  <assumption status="default" category="scope">The fix targets the theme tokens used by the primary variant (for example the `--primary` and `--primary-foreground` pair in the `.dark` block of `global.css`) rather than hard-coding colours in `button.tsx`. Reason: other components that share the tokens then stay consistent. If the tokens are shared with elements that must not change, override in the `default` variant of `button.tsx` instead.</assumption>
+  <assumption status="default" category="threshold">The target is WCAG AA, 4.5:1 for normal text. Reason: the request gives no number and AA is the common baseline.</assumption>
+  <assumption status="default" category="brand">The hue of the primary colour stays the same; only lightness changes. Reason: the request asks for contrast, not a re-brand.</assumption>
+  <assumption status="default" category="states">The check covers default, hover, focus-visible and disabled states. Reason: a fix to the resting state alone leaves the same defect on hover.</assumption>
+</assumptions>
+
+<task id="1" name="measure-current-contrast">
+  <description>Read the primary variant and the dark theme tokens, then compute the current contrast ratio so the fix has a number to beat.</description>
+  <file_references>
+    <read>site/src/components/ui/button.tsx, site/src/styles/global.css</read>
+    <do_not_touch>mcp/, skills/, plugins/</do_not_touch>
+  </file_references>
+  <requirements>
+    - Identify which classes or tokens the primary variant uses for background, text, hover and disabled states.
+    - Resolve each to a concrete colour value in dark mode, including any opacity modifiers such as `hover:bg-primary/90`, and note that opacity changes the effective background.
+    - Compute the contrast ratio for each state with the WCAG relative-luminance formula, and record the numbers in the report.
+  </requirements>
+  <verification>
+    - Run `grep -n "primary" site/src/components/ui/button.tsx site/src/styles/global.css` and confirm every definition you plan to change appears in the recorded numbers.
+  </verification>
+</task>
+
+<task id="2" name="fix-dark-primary-contrast" depends-on="1">
+  <description>Change the dark-mode primary colours so every state reaches 4.5:1.</description>
+  <risk_level>low</risk_level>
+  <acceptance_criteria>
+    - WHEN the page renders in dark mode, the primary button label SHALL have a contrast ratio of at least 4.5:1 against its background in the default state.
+    - WHEN the primary button is hovered, focused (focus-visible) or disabled in dark mode, its label SHALL keep a ratio of at least 4.5:1, except that a disabled state may stay below 4.5:1 only if the recorded pre-change ratio was already below it and WCAG exempts disabled controls (name that in the report).
+    - WHEN the page renders in light mode, the primary button colours SHALL be identical to the values before the change.
+    - The `--primary` and `--primary-foreground` values in the `.dark` block SHALL be the only token values changed, unless the shared-token default in `<assumptions>` forced an override in `button.tsx`.
+  </acceptance_criteria>
+  <examples>
+    <example>
+      <input>Dark primary background is mid-grey and the foreground is a slightly lighter grey, ratio 2.8:1.</input>
+      <output>Raise the foreground lightness (or lower the background lightness) in the `.dark` block until the computed ratio is 4.5:1 or more, and keep the hue.</output>
+      <reasoning>The pair is the defect, so change the pair in the theme and compute the ratio again. Changing only the button class would leave other consumers of the token with the same low contrast.</reasoning>
+    </example>
+    <example>
+      <input>The `.dark` tokens already pass at 7:1, but `hover:bg-primary/90` blends the background into the page and the hover state falls to 3.9:1.</input>
+      <output>Fix the hover rule in `button.tsx` (for example a solid hover token), and leave the base tokens as they are.</output>
+      <reasoning>The measurement from task 1 shows which state fails. Fix only the failing state, so the passing ones are not disturbed.</reasoning>
+    </example>
+  </examples>
+  <approach>
+    Commit before editing:
+    - Fix the theme tokens first. Fall back to a variant override in `button.tsx` only when task 1 shows the token is shared with an element that must not change.
+    - Rejected: a new `dark:` utility class on every call site, because it spreads the fix across files and misses new buttons.
+  </approach>
+  <verification>
+    - Run `git diff --stat` and confirm only `site/src/styles/global.css` and, if needed, `site/src/components/ui/button.tsx` changed (plus `CHANGELOG.md`).
+    - Run `git diff site/src/styles/global.css` and confirm no line outside the `.dark` block changed.
+    - Recompute the contrast ratio for each state with the same formula as task 1 and confirm every value is at least 4.5:1.
+    - Run `npm run typecheck`.
+    - Run `bash tests/smoke-test.sh`.
+  </verification>
+</task>
+
+<task id="3" name="visual-check-and-changelog" depends-on="2">
+  <description>Check the result in a browser in both themes and record the change.</description>
+  <requirements>
+    - Build or serve the `site/` page with its existing scripts (read `site/package.json` for the names), then take screenshots of the primary button in dark and light mode at 375px and 1280px, and inspect all four.
+    - Add a short entry to `CHANGELOG.md` in the file's existing format: dark-mode primary button contrast raised to WCAG AA.
+  </requirements>
+  <verification>
+    - Playwright is on PATH: load the page with `colorScheme: 'dark'` and with `'light'`, read the computed `color` and `background-color` of the primary button, and confirm the dark pair computes to at least 4.5:1 and the light pair equals the pre-change values.
+    - Run `grep -n -i "contrast" CHANGELOG.md` and confirm the new entry appears once.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: each task depends on the numbers from the one before it.</strategy>
+  <constraints>
+    - Tests check correctness: do not delete, skip or loosen existing assertions or smoke-test groups to get a pass. If a test is wrong, report it instead of changing it.
+    - Keep the change to the primary variant. Do not retune secondary, destructive, outline or ghost variants, even if they also look weak. List them under Found.
+    - Compute the effective colour after opacity modifiers; a contrast check on the raw token alone gives the wrong number for `/90` style hover rules.
+    - `CLAUDE.md` says the Worker serves `site/` at `/`, so do not change anything under `mcp/` and do not add dependencies.
+  </constraints>
+  <out-of-scope>
+    - Redesigning the palette, the light theme, or other components.
+    - Changing the MCP server, the skill scripts or the references.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If a requirement is contradictory or infeasible (for example the brand colour cannot reach 4.5:1 without changing its hue), name it once and continue with every part that is not blocked. Do not invent a workaround.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read every changed file and confirm no placeholder values, commented-out old colours or stray debugging.
+  - Run `npm run typecheck` and `bash tests/smoke-test.sh`.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails. Fix those and re-run the commands above.
+  - Compare each requirement and acceptance criterion against the result and report done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

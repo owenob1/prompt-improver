@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Experimental
+- **Clef as the fast path's decision model.** The opt-in fast path can call Cloudflare Workers AI Clef (`clef-2`, `clef`, `clef-flash`) with `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`, splitting wide calls into Clef's 64-question requests. Benchmarked against opus: the compiled tiers still lose, so the fast path stays off. See `docs/investigations/clef-fast-path.md`.
+
 ### Added (v2: skill 1.2.0, MCP server 2.1.0)
 - **Design choices stay in `<approach>`.** `<assumptions>` holds what the result must be; how to build it (where the fix goes, which mechanism) is stated in `<approach>` with the rejected alternative.
 - **Ambiguity audit and clarifying questions.** Every spec now carries an `<assumptions>` block that lists each gap the request leaves open as `confirmed`, `default` or `ask`. With two or more `ask` items, the host asks the user before any work starts: the MCP server sends an elicitation form (or tells the agent to ask in chat), folds the answers back, and asks at most twice. `validate_prompt` returns them as `open_questions`.

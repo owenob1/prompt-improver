@@ -1,0 +1,105 @@
+<context>
+  <project>A pure-Bash Agent Skill (no build step, no package manager, no compiled code), plus `mcp/`, a TypeScript Cloudflare Worker that serves the skill's rules over MCP, and `site/`, the Astro + shadcn/ui info page that worker serves at `/`. It takes a vague coding request and rewrites it into a structured XML spec by shelling out to a *separate* coding CLI (`claude`, `grok`, `codex`, `gemini`, …) headlessly, then hands the result back to the host agent to execute.</project>
+  <scope>
+    - `skills/prompt-improver/scripts/lib/settings.sh` (the file to change)
+  </scope>
+  <current-behavior>`skills/prompt-improver/scripts/lib/settings.sh`: loads prompt-improver settings with sensible defaults and overrides. It contains `lib/settings.sh` today. Files that reference `settings.sh` today: `skills/prompt-improver/scripts/assemble-generation-prompt.sh`, `skills/prompt-improver/scripts/generate-prompt.sh`.</current-behavior>
+  <desired-behavior>Every reference that meant `lib/settings.sh` points to its new name or location, and every test, command and output behaves exactly as before. The code from `skills/prompt-improver/scripts/lib/settings.sh` lives in the new files, every caller loads each piece from its new location, and every test, command and output behaves exactly as before.</desired-behavior>
+  <conventions>
+    - `is_account_limit_failure` / `is_model_retryable_failure` / `is_rate_limit_message_only` in `lib/settings.sh` draw that line — note that limit messages sometimes arrive with exit 0, so output is sniffed even on success.
+    - Four merge layers, later wins: `config/runtime-defaults.json` → `config/settings.default.json` → `~/.config/prompt-improver/settings.json` → `.prompt-improver/settings.json`.
+    - Every key then has a `PROMPT_IMPROVER_*` env override applied last in `load_settings`.
+    - Every table lookup in `lib/settings.sh` has a hardcoded Bash fallback for when `jq` is absent.
+    - `lib/settings.sh` must never assign `SCRIPT_DIR`. It's sourced by scripts that own that variable; it uses `_PI_*` names for its own paths.
+    - Bash 3.2 (macOS) is supported.
+  </conventions>
+  <user-request>
+    split lib/settings.sh into settings.sh and routing.sh without changing behaviour
+  </user-request>
+</context>
+
+<done>Every reference that meant `lib/settings.sh` points to its new name or location, and every test, command and output behaves exactly as before.</done>
+
+<task id="1" name="restructure-settings">
+  <description>Restructure `lib/settings.sh` as the request describes and update every reference to it, keeping behaviour unchanged. Split `skills/prompt-improver/scripts/lib/settings.sh` into several files as the request describes, update every reference to the moved code, and keep behaviour unchanged.</description>
+
+  <approach>
+    Commit before editing:
+    - Before editing, run `bash skills/prompt-improver/scripts/smoke-test.sh` and record which tests pass and fail, so the run after the change can be compared line for line.
+    - Before editing, list every occurrence with `git grep -nF -- 'lib/settings.sh'` across code, tests, scripts, configuration, documentation and build files, and mark each line as either a reference to this item or an unrelated use of the same text.
+    - Search for indirect references as well: names built from strings, reflection or attribute lookups by name, registries, serialized keys, configuration values, CI workflows and generated code that name `lib/settings.sh`.
+    - Before moving code, write down which functions, types and constants go into which new file, and which of them call each other across the new boundaries; settle where shared helpers live so that no import cycle appears.
+    - Choose one mechanism and commit to it: a language-aware rename (editor or language-server refactor) when one is available, otherwise a scripted replacement applied only to the inventoried lines and reviewed hunk by hunk. Criteria: every inventoried reference covered, no unrelated match changed.
+    - Split boundary: keep in `settings.sh` the path/config layer (lines 14-64 `_PI_*` dirs, `pi_set_project_dir`, `_pi_settings_files_ordered`/`_priority`), `_pi_merged_object_json`, `_pi_first_array_json`, `get_setting`, `_pi_text_matches`, `_pi_matches_any_pattern`, `load_settings`, `_pi_resolve_skill_path`, `get_generation_settings_overlay`, and the final `export -f` for those. Move to `routing.sh` the model/backend resolution and limit-detection code: `_builtin_normalize_model_id`, `normalize_model_id`, `infer_backend_for_model`, `get_model_fallback_chain`, `get_default_model_for_backend`, `resolve_generator_model`, `pi_route_model`, `_pi_limit_pattern`, `is_account_limit_failure`, `is_model_retryable_failure`, `is_rate_limit_message_only`, the backend-binary/host-detection functions (`_pi_backend_binaries`, `pi_backend_binary`, `pi_backend_available`, `prefer_backend_if_available`, `_pi_supported_backends_list`, `_pi_host_from_env`, `_pi_backend_for_process_names`, `detect_host_backend`, `is_supported_backend`, `detect_backend`), `parse_preferred_backends`, `_pi_model_args_for_backend`, `get_backend_command`, `_pi_has_backend_command_override`, `should_use_backend_script`, `target_family_for_model`, `pi_is_safe_model_id`, and the `_PI_BUILTIN_*` constants (lines 166-172) with `_pi_strip_model_prefix`.
+    - Cross-boundary calls to settle: `routing.sh` calls `_pi_have_jq`, `_pi_merged_object_json`, `_pi_first_array_json`, `_pi_matches_any_pattern`, `_pi_text_matches` and reads `PROJECT_SETTINGS`/`USER_SETTINGS` (`_pi_has_backend_command_override`, line 937); `settings.sh` uses `_PI_BUILTIN_OUTPUT_INSTRUCTIONS` (lines 308, 330) and `$MODEL`/`$PREFERRED_BACKENDS` set by `load_settings`. Design decision to make before editing: one-way dependency, `settings.sh` sources `routing.sh` at its end (after the helpers and `load_settings` are defined), and `routing.sh` never sources `settings.sh`. That way every caller that sources only `settings.sh` still gets every function with no cycle. Keep `_PI_BUILTIN_OUTPUT_INSTRUCTIONS` in `settings.sh` since only `load_settings` uses it.
+    - Sourcing path in `routing.sh`: resolve its sibling with `_PI_SETTINGS_DIR` (set at line 14 of `settings.sh`) rather than a new `BASH_SOURCE` variable, and do not assign `SCRIPT_DIR` (smoke group `[2/8]` asserts this). `routing.sh` also needs `set -euo pipefail` semantics preserved, so check whether sourcing a file adds a second `set` line that changes nothing, and keep the `# shellcheck source=` directive consistent. Confirm `bash -n` on both files and that `routing.sh` has a shebang/header comment matching the other `lib/*.sh` files.
+    - `export -f` list (lines 999-1004): split it so each file exports only the functions it defines, with the union identical to the original list. Verify with `bash -c 'source settings.sh; declare -F | sort'` before and after, in a normal `PATH` and in the no-jq `PATH` used by smoke groups `[19]`–`[24]`, so the function set is identical in both.
+    - Callers: in `generate-prompt.sh` and `assemble-generation-prompt.sh`, inspect the `source`/`.` lines that name `settings.sh` and any `bash -n` glob in smoke group `[1/8]` (`scripts/**/*.sh`) that will now also cover `routing.sh`. Since `settings.sh` sources `routing.sh` itself, the callers likely need no edit; change them only if inventory shows a caller using a function-subset or copying the file list (for example the MCP `pack.mjs` file hashing or a smoke-test file list that must now include `routing.sh`). Also check `CHANGELOG.md` and `CLAUDE.md` mentions of `lib/settings.sh` (the limit-classification paragraph names the three `is_*` functions there) and update only those that now point to `lib/routing.sh`.
+  </approach>
+
+  <requirements>
+    <group name="references">
+      - Occurrences of `lib/settings.sh` that mean something else (another variable, part of a longer name, ordinary prose) are unchanged.
+      - Paths inside each moved file (its own imports, data files, paths derived from its own location) still resolve from the new location.
+    </group>
+    <group name="behaviour">
+      - Apart from names, locations and the import lines they require, no logic, parameters, defaults, return values, output or exit codes change.
+      - Code moved into the new files is moved verbatim; the only edits allowed are the imports, exports and visibility changes that the split itself requires.
+    </group>
+    <group name="history">
+      - Files are moved with `git mv`, and content edits in each moved file are kept small enough that git still detects the rename.
+    </group>
+  </requirements>
+
+  <examples>
+    <example>
+      <input>a function moved to a new file that is still called by code remaining in `skills/prompt-improver/scripts/lib/settings.sh`</input>
+      <output>the remaining code imports it from the new file; the function is defined exactly once and no import cycle appears</output>
+      <reasoning>A split preserves behaviour only if every call still reaches the one moved definition.</reasoning>
+    </example>
+  </examples>
+
+  <verification>
+    - `git grep -nF -- 'lib/settings.sh'` prints only lines that the inventory marked as unrelated uses of the same text, plus the deprecated alias if the request keeps the old name working.
+    - `git status --short` lists only files that appear in the inventory, plus the moved or newly created files the change requires.
+    - For each function, type and constant that `skills/prompt-improver/scripts/lib/settings.sh` defined before the change, `git grep -n` finds exactly one definition after the change.
+    - `bash skills/prompt-improver/scripts/smoke-test.sh` passes, and the same tests pass and fail as in the baseline run recorded before the change.
+    - `npm run typecheck` succeeds with no new errors.
+    - `bash -n skills/prompt-improver/scripts/lib/settings.sh` succeeds.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Single task; finish it completely before reporting.</strategy>
+  <constraints>
+    - Change only what the rename, move or split requires: do not fix bugs, reformat, reorder code or rename other names (parameters, helpers, tests) that the request does not mention, even ones noticed along the way.
+    - In the callers of `settings.sh` (`skills/prompt-improver/scripts/assemble-generation-prompt.sh`, `skills/prompt-improver/scripts/generate-prompt.sh`), change only the lines that reference the renamed or moved item.
+  </constraints>
+  <out-of-scope>
+    - Bug fixes, new features, API changes and style cleanups noticed during the restructuring; list them in the final report instead.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If a reference to `lib/settings.sh` could mean either this item or something else with the same name, list it with file and line and ask instead of guessing.
+    If the planned split creates an import cycle that only a redesign would remove, stop and describe the cycle instead of restructuring the code.
+    If the change would alter any output, error message or runtime path, or the request is ambiguous or contradicts what the code shows, stop and ask rather than guessing or working around it.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read every changed file and the full `git diff`; confirm each hunk only renames, moves, or updates an import or reference, and revert any hunk that does anything else.
+  - Re-read every changed file and confirm each project rule listed under conventions still holds.
+  - Run `bash skills/prompt-improver/scripts/smoke-test.sh` and confirm it passes.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails. Fix those and re-run the commands above.
+  - Compare the result against every point in the user request; report done / partial / skipped for each requirement.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

@@ -1,0 +1,95 @@
+<context>
+  <project>prompt-improver: pure-Bash Agent Skill (no build step, no package manager) plus mcp/, a TypeScript Cloudflare Worker that serves the skill's rules over MCP. Bash 3.2 (macOS) and Ubuntu are both supported in CI.</project>
+  <scope>skills/prompt-improver/scripts/lib/settings.sh, skills/prompt-improver/scripts/validate-prompt.sh, mcp/src/validate.ts (line-for-line port of validate-prompt.sh), smoke tests, CHANGELOG.md. All script paths below are relative to skills/prompt-improver/ unless they start with mcp/ or tests/.</scope>
+  <conventions>
+    - lib/settings.sh must never assign SCRIPT_DIR; it uses _PI_* names for its own paths. Smoke group [2/8] already asserts this.
+    - Every setting has a PROMPT_IMPROVER_* env override applied last in load_settings.
+    - Use printf '%s\n' and grep … <<<"$VAR", never echo "$VAR" | grep; POSIX classes only; no mapfile, ${var,,}, or bare "${arr[@]}" on possibly-empty arrays under set -u.
+    - Do not pipe large strings into grep -q under set -o pipefail; use [[ "$VAR" == *"needle"* ]].
+    - mcp/src/validate.ts must change together with validate-prompt.sh; mcp/test/validate.test.ts fails on any output drift.
+    - Update CHANGELOG.md for user-facing changes.
+  </conventions>
+  <current-behavior>Reported: sourcing lib/settings.sh can clobber the caller's SCRIPT_DIR so scripts/backends/*.sh are not found; validate-prompt.sh hard-fails when a spec has no typecheck step, even for untyped repos.</current-behavior>
+  <desired-behavior>Backends resolve from the caller's SCRIPT_DIR after sourcing settings.sh; a missing typecheck step is a warning unless PROMPT_IMPROVER_REQUIRE_TYPECHECK=1.</desired-behavior>
+</context>
+
+<done>Both behaviours are reproduced or shown already fixed, any needed fix lands with a smoke-test case covering it, and bash tests/smoke-test.sh plus cd mcp &amp;&amp; npm ci &amp;&amp; npm run typecheck &amp;&amp; npm test all exit 0.</done>
+
+<assumptions>
+  <assumption status="confirmed">settings.sh must not assign SCRIPT_DIR and smoke group [2/8] checks it (source: CLAUDE.md). The leak may already be fixed; reproduce before editing.</assumption>
+  <assumption status="default" category="scope">validate-prompt.sh may not currently check for a typecheck step at all (CLAUDE.md lists its checks without one). If no such check exists, report that and make no change for task 2. Reason: adding a new failing check would contradict the request's intent.</assumption>
+  <assumption status="default" category="failure handling">"Hard-fail" means exit 1; "warn" means a WARN line on the existing warning channel with the exit code unchanged. Reason: matches how vague-adjective and missing-escape warnings already behave.</assumption>
+  <assumption status="default" category="scope">PROMPT_IMPROVER_REQUIRE_TYPECHECK is honoured only by the Bash validator; mcp/src/validate.ts keeps the default (warn) path so default output stays identical. Reason: the Worker is stateless and has no per-user env.</assumption>
+  <assumption status="default" category="terminology">A spec counts as having a typecheck step when its &lt;check&gt; or any &lt;verification&gt; names a typecheck command, or &lt;check&gt; states that no typecheck applies. Reason: the request's own check block uses the "No typecheck applicable" form.</assumption>
+</assumptions>
+
+<task id="1" name="fix-settings-path-leak">
+  <description>Ensure scripts/lib/settings.sh never overwrites the caller's SCRIPT_DIR, so scripts/backends/*.sh stay discoverable from generate-prompt.sh.</description>
+  <approach>
+    Commit before editing:
+    - Reproduce first: source lib/settings.sh from a temporary caller that sets SCRIPT_DIR, then compare. If unchanged and [2/8] passes, record "already fixed" and only add a regression assertion if [2/8] does not cover the runtime case.
+    - Fix in settings.sh (rename to _PI_* or a local), not by re-assigning SCRIPT_DIR in each caller.
+  </approach>
+  <acceptance_criteria>
+    - WHEN a script sets SCRIPT_DIR=/x and sources lib/settings.sh, the value of SCRIPT_DIR after sourcing SHALL equal /x.
+    - WHEN generate-prompt.sh runs against a stub CLI in the smoke harness, it SHALL invoke scripts/backends/&lt;name&gt;.sh and exit 0.
+  </acceptance_criteria>
+  <verification>
+    - bash -n scripts/lib/settings.sh exits 0
+    - grep -nE '(^|[^_A-Za-z])SCRIPT_DIR=' scripts/lib/settings.sh returns no lines
+    - bash scripts/smoke-test.sh exits 0, groups [2/8] and [19]–[24] passing
+  </verification>
+</task>
+
+<task id="2" name="validate-prompt-soft-typecheck">
+  <description>A missing typecheck step warns instead of failing, unless PROMPT_IMPROVER_REQUIRE_TYPECHECK=1. Mirror the default path in mcp/src/validate.ts.</description>
+  <acceptance_criteria>
+    - WHEN a spec has no typecheck step and PROMPT_IMPROVER_REQUIRE_TYPECHECK is unset, validate-prompt.sh SHALL print a warning naming the missing typecheck and exit 0 (if no other errors).
+    - IF PROMPT_IMPROVER_REQUIRE_TYPECHECK=1 and the spec has no typecheck step, THEN validate-prompt.sh SHALL print an error and exit 1.
+    - WHEN validating examples/fixtures/valid-prompt.xml, validate-prompt.sh SHALL exit 0; examples/fixtures/invalid-prompt.xml SHALL still exit 1.
+    - The default-path output of mcp/src/validate.ts SHALL match validate-prompt.sh for every fixture and reference xml example.
+  </acceptance_criteria>
+  <verification>
+    - bash scripts/validate-prompt.sh examples/fixtures/valid-prompt.xml; echo $? (expect 0)
+    - bash scripts/validate-prompt.sh examples/fixtures/invalid-prompt.xml; echo $? (expect 1)
+    - Run both modes against a temporary spec with no typecheck step: unset → warning + 0; PROMPT_IMPROVER_REQUIRE_TYPECHECK=1 → error + 1
+    - Add a smoke case covering both modes; bash scripts/smoke-test.sh exits 0
+    - cd mcp &amp;&amp; npm ci &amp;&amp; npm run typecheck &amp;&amp; npm test exits 0
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: task 1, then task 2. Read CLAUDE.md, lib/settings.sh, validate-prompt.sh and mcp/src/validate.ts first; use targeted grep for SCRIPT_DIR and typecheck, nothing broader.</strategy>
+  <constraints>
+    - Tests check correctness: implement the general logic, and do not delete, skip or loosen existing smoke or mcp assertions to get a pass; if a test is wrong, report it.
+    - Keep validator output byte-identical between Bash and TS on the default path.
+    - Stay Bash 3.2 compatible; read the env var with ${PROMPT_IMPROVER_REQUIRE_TYPECHECK:-} under set -u.
+    - Add a CHANGELOG.md entry for the validator behaviour change.
+  </constraints>
+  <out-of-scope>
+    - Changing backend/model resolution order, the cascade, or limit detection.
+    - Editing references/ or SKILL.md beyond documenting the new env var.
+    - Duplicating skill files outside skills/prompt-improver/.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If a reported bug does not reproduce or the check it names does not exist, say so once with the evidence and continue with the other task. If no coding CLI is installed, run the stub-based smoke tests and assemble-generation-prompt.sh instead of a live generation, and do not invent CLI flags.
+  </escape>
+</execution>
+
+<check>
+  - Re-read every changed file under skills/prompt-improver/scripts/, config/, mcp/src/ and CHANGELOG.md; confirm no placeholders.
+  - No typecheck applies to the shell skill; bash -n runs in smoke group [1/8]. Run bash tests/smoke-test.sh.
+  - Run cd mcp &amp;&amp; npm ci &amp;&amp; npm run typecheck &amp;&amp; npm test.
+  - Review the diff. List only merge-blocking problems: file, line, why it is wrong, how to show it fails.
+  - Report status per requirement: done / partial / skipped / already fixed.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

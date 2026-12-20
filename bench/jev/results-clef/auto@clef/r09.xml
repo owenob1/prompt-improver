@@ -1,0 +1,106 @@
+<context>
+  <project>A pure-Bash Agent Skill (no build step, no package manager, no compiled code), plus `mcp/`, a TypeScript Cloudflare Worker that serves the skill's rules over MCP, and `site/`, the Astro + shadcn/ui info page that worker serves at `/`. It takes a vague coding request and rewrites it into a structured XML spec by shelling out to a *separate* coding CLI (`claude`, `grok`, `codex`, `gemini`, …) headlessly, then hands the result back to the host agent to execute.</project>
+  <scope>
+    - `CHANGELOG.md`
+    - `skills/prompt-improver/scripts/generate-prompt.sh` (likely affected; confirm before editing)
+    - `README.md` (likely affected; confirm before editing)
+  </scope>
+  <desired-behavior>With `PROMPT_IMPROVER_LOG_FILE` unset, output, exit codes and side effects are exactly today's; the variable changes nothing until someone sets it. Setting `PROMPT_IMPROVER_LOG_FILE` to a valid value changes only the behaviour the request describes for it; every other behaviour stays as today.</desired-behavior>
+  <conventions>
+    - `generate-prompt.sh` exit codes are load-bearing — `SKILL.md` and any caller branch on them: Code Meaning; 0 Improved XML on stdout; 1 Bad usage; 2 Hard generation failure; 3 Host bounce — stdout begins `HOST_BOUNCE:NO_HEADLESS` or `HOST_BOUNCE:RATE_LIMITED`. The calling agent must finish the user's request in-session. Never treat this body as a prompt.; 4 Generated, but `validate-prompt.sh` rejected it (body still printed)
+    - Every key then has a `PROMPT_IMPROVER_*` env override applied last in `load_settings`.
+    - Backends resolve two ways depending on `backend_invocation`: `scripts` (default) runs `scripts/backends/&lt;name&gt;.sh`; `commands` renders the `backend_commands` template; `auto` uses the template only when the user overrode it.
+    - Update `CHANGELOG.md` for user-facing changes.
+  </conventions>
+  <user-request>
+    support a PROMPT_IMPROVER_LOG_FILE env var that appends every run's backend, model and exit code to a log
+  </user-request>
+</context>
+
+<done>With `PROMPT_IMPROVER_LOG_FILE` unset, output, exit codes and side effects are exactly today's; the variable changes nothing until someone sets it.</done>
+
+<task id="1" name="add-env-var-prompt-improver-log-file">
+  <description>Add support for a new environment variable, `PROMPT_IMPROVER_LOG_FILE`, keeping today's behaviour exactly when it is unset.</description>
+
+  <approach>
+    Commit before editing:
+    - Before editing, find where the behaviour that `PROMPT_IMPROVER_LOG_FILE` controls is decided today (the constant, default value or argument that sets it) and list every code path that uses that value.
+    - Write down the value the code uses today for this behaviour before editing; that value is the default when `PROMPT_IMPROVER_LOG_FILE` is unset, so the unset path reproduces current behaviour exactly.
+    - Choose one parsing rule and commit to it: which values are valid, how a value is normalised (surrounding whitespace, letter case), and what happens on an invalid value. Criterion: an invalid value is never silently treated as a different valid one.
+  </approach>
+
+  <requirements>
+    <group name="behaviour">
+      - `PROMPT_IMPROVER_LOG_FILE` set to the empty string behaves exactly like `PROMPT_IMPROVER_LOG_FILE` unset.
+    </group>
+    <group name="documentation">
+      - `PROMPT_IMPROVER_LOG_FILE` is documented where the project documents its other configuration (help text, README or docs page) with its name, accepted values, the default when unset, and one example.
+    </group>
+  </requirements>
+
+  <examples>
+    <example>
+      <input>a normal run with `PROMPT_IMPROVER_LOG_FILE` unset</input>
+      <output>stdout, stderr and the exit code are identical to the same run before the change</output>
+      <reasoning>Every existing user has the variable unset; the new setting must cost them nothing.</reasoning>
+    </example>
+    <example>
+      <input>the same run with `PROMPT_IMPROVER_LOG_FILE` set to a value outside the accepted set</input>
+      <output>one stderr line naming `PROMPT_IMPROVER_LOG_FILE`, the rejected value and the accepted values; non-zero exit; no work done</output>
+      <reasoning>Silently falling back to the default hides typos in the environment, which are hard to spot because nothing on the command line shows them.</reasoning>
+    </example>
+  </examples>
+
+  <verification>
+    - Repeat that invocation with `PROMPT_IMPROVER_LOG_FILE` set to a valid value: the behaviour `PROMPT_IMPROVER_LOG_FILE` controls changes as requested, and the same invocation with `PROMPT_IMPROVER_LOG_FILE` unset does not show the change.
+    - `bash tests/smoke-test.sh` passes, with `PROMPT_IMPROVER_LOG_FILE` unset in the shell that runs it.
+    - `d=$(mktemp -d); PROMPT_IMPROVER_LOG_FILE="$d/run.log" bash skills/prompt-improver/scripts/generate-prompt.sh --raw-input "x" --mode plan --skip-validate; echo "exit=$?"; cat "$d/run.log"` → with a CLI on PATH (or the stub CLIs from smoke group `[19]`–`[24]`), the log gains exactly one appended line containing the backend name, the model id and `exit=<code>` equal to the printed exit code.
+    - Run the command above a second time with the same `PROMPT_IMPROVER_LOG_FILE`, then `wc -l "$d/run.log"` → prints `2`, and the first line is unchanged (append, not overwrite).
+    - `PROMPT_IMPROVER_LOG_FILE="$d/run.log" bash skills/prompt-improver/scripts/generate-prompt.sh --raw-input "x" --mode plan` under `env -i` with an empty `PATH` (no CLI, no host markers) → exits 3 with stdout beginning `HOST_BOUNCE:NO_HEADLESS`, and the log gains a line recording exit code `3`.
+    - `PROMPT_IMPROVER_LOG_FILE="$d/missing-dir/run.log" bash skills/prompt-improver/scripts/generate-prompt.sh --raw-input "x" --mode plan --skip-validate; echo "exit=$?"` → one stderr line naming `PROMPT_IMPROVER_LOG_FILE` and the unwritable path, non-zero exit, and no generator CLI invoked.
+    - `PROMPT_IMPROVER_LOG_FILE= bash skills/prompt-improver/scripts/generate-prompt.sh --raw-input "x" --mode plan --skip-validate` compared with the same command with the variable unset (stdout, stderr, exit code via `diff`) → no differences, and `ls "$d"` shows no file created.
+  </verification>
+</task>
+
+<task id="2" name="regression-coverage-and-changelog" depends-on="1">
+  <description>Record the change where the project keeps its tests and history.</description>
+  <requirements>
+    - In `CHANGELOG.md`: Add an entry describing `PROMPT_IMPROVER_LOG_FILE`: what it controls, its accepted values and its default.
+  </requirements>
+  <verification>
+    - `bash tests/smoke-test.sh` passes.
+    - `git diff --name-only` lists `CHANGELOG.md`.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: task 2 depends on task 1.</strategy>
+  <out-of-scope>
+    - A command-line option or config-file key for the same behaviour.
+    - Renaming, removing or changing the meaning of environment variables the tool already reads.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If the behaviour `PROMPT_IMPROVER_LOG_FILE` controls is decided in several places that cannot share one value read at startup without restructuring, or today's behaviour cannot be reproduced exactly when `PROMPT_IMPROVER_LOG_FILE` is unset, list those places and ask before restructuring.
+    If the request is ambiguous about what `PROMPT_IMPROVER_LOG_FILE` accepts or does, contradicts what the code shows, or would change behaviour when `PROMPT_IMPROVER_LOG_FILE` is unset, stop and ask rather than guessing or working around it.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read every file you changed and confirm `PROMPT_IMPROVER_LOG_FILE` is read in one place, the unset path uses exactly today's default, and every use of the setting goes through the value read from `PROMPT_IMPROVER_LOG_FILE`.
+  - Re-read every documentation and help-text change and confirm the name `PROMPT_IMPROVER_LOG_FILE`, its accepted values and its default match the code.
+  - Re-read every changed file and confirm each project rule listed under conventions still holds.
+  - Run `bash tests/smoke-test.sh` and confirm it passes.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails. Fix those and re-run the commands above.
+  - Compare the result against every point in the user request; report done / partial / skipped for each requirement.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

@@ -1,0 +1,106 @@
+<context>
+  <project>Pure-Bash Agent Skill (no build step) plus `mcp/` (TypeScript Cloudflare Worker) and `site/` (Astro + shadcn/ui info page served at `/`). Benchmark tooling lives under `bench/`.</project>
+  <scope>Most likely target: `bench/report.sh` (markdown summary of `run.sh` and `judge.sh` results, configured by `BENCH_BASE`, `BENCH_CAND`, `BENCH_OUT`; parses no options today). Sibling: `bench/jev/report.sh`. The repo has no web page named "reports"; `site/` is a single info page.</scope>
+  <conventions>
+    - Bash 3.2 (macOS) is supported: no `mapfile`, no `${var,,}`, guard possibly-empty arrays with `${arr[@]+"${arr[@]}"}` under `set -u`.
+    - Write user text with `printf '%s\n'`, never `echo "$var"`; match with `grep … <<<"$VAR"` or `[[ "$VAR" == *needle* ]]`; POSIX classes only (`[[:space:]]`, no `\s`/`\b`).
+    - jq is optional elsewhere in the repo; check whether `bench/report.sh` already requires it before adding a dependency.
+    - Update `CHANGELOG.md` for user-facing changes.
+  </conventions>
+  <current-behavior>`bench/report.sh` emits a markdown summary only.</current-behavior>
+  <desired-behavior>The same results can also be exported as CSV.</desired-behavior>
+</context>
+
+<done>Running `bench/report.sh` with CSV output enabled writes a CSV file whose rows match the markdown summary's figures, the markdown output is unchanged, and `bash tests/smoke-test.sh` exits 0.</done>
+
+<assumptions>
+  <assumption status="ask" category="scope">Which "reports page" is meant? Likely: `bench/report.sh` (benchmark summary, the grounding's best match) or a new page under `site/`.</assumption>
+  <assumption status="ask" category="output-format">What should one CSV row be? Likely: one row per corpus prompt (id, baseline score, candidate score, delta, judge verdict) or one row per summary metric (the markdown table rows as-is).</assumption>
+  <assumption status="default" category="interface">Enable CSV with a `BENCH_FORMAT=csv` env var (values `md` default, `csv`, `both`), writing `report.csv` into `BENCH_OUT`. Reason: the script is env-configured today and parses no options.</assumption>
+  <assumption status="default" category="format">RFC 4180: comma separator, header row first, fields containing `,`, `"` or newline wrapped in double quotes with `"` doubled, LF line endings, UTF-8 without BOM. Reason: opens cleanly in spreadsheets and parsers.</assumption>
+  <assumption status="default" category="scope">`bench/jev/report.sh` is left unchanged. Reason: the request names one page; extend it later if wanted.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase, in this order, stopping once the data source is clear:
+  - Read `CLAUDE.md` and `AGENTS.md` (already summarised above).
+  - Read `bench/report.sh` in full: where it reads `run.sh`/`judge.sh` output, the shape of that data, which tools it calls (jq or not), and how it writes to `BENCH_OUT`.
+  - Read `bench/run.sh` and `bench/judge.sh` only for the output file names and fields `report.sh` consumes.
+  - Check whether `tests/smoke-test.sh` exercises anything under `bench/`.
+</research>
+
+<task id="1" name="csv-export">
+  <description>Add CSV output to `bench/report.sh` computed from the same parsed data as the markdown summary, so both formats agree.</description>
+  <requirements>
+    - Parse the results once and render both formats from that data; do not re-derive figures for CSV.
+    - Implement a small `_csv_field` helper for RFC 4180 quoting.
+    - Update the script's header/usage text to document `BENCH_FORMAT` and the output path.
+  </requirements>
+  <acceptance_criteria>
+    - WHEN `BENCH_FORMAT` is unset, `bench/report.sh` SHALL produce byte-identical markdown to the current version on the same inputs.
+    - WHEN `BENCH_FORMAT=csv`, the script SHALL write `$BENCH_OUT/report.csv` whose first line is the header row and exit 0.
+    - WHEN `BENCH_FORMAT=both`, the script SHALL produce the markdown output and `report.csv`.
+    - IF a field contains a comma, double quote or newline, THEN the script SHALL quote it per RFC 4180 so `python3 -c 'import csv,sys; list(csv.reader(open(sys.argv[1])))'` parses it with the same column count as the header.
+    - IF `BENCH_FORMAT` has any other value, THEN the script SHALL print `bench/report.sh: unknown BENCH_FORMAT '<value>' (expected md, csv or both)` to stderr and exit 1.
+  </acceptance_criteria>
+  <examples>
+    <example>
+      <input>A prompt id `auth, jwt "v2"` with baseline 3, candidate 4</input>
+      <output>`"auth, jwt ""v2""",3,4,1,...`</output>
+      <reasoning>The comma and quotes force quoting and quote-doubling; an unquoted field would shift every following column.</reasoning>
+    </example>
+    <example>
+      <input>A prompt id `rename-button` with plain numeric scores</input>
+      <output>`rename-button,2,3,1,...`</output>
+      <reasoning>No special characters, so no quoting; keeps the file diff-friendly.</reasoning>
+    </example>
+  </examples>
+  <file_references>
+    <read>bench/report.sh, bench/run.sh, bench/judge.sh</read>
+    <modify>bench/report.sh, CHANGELOG.md</modify>
+    <do_not_touch>bench/jev/report.sh, skills/, mcp/, site/</do_not_touch>
+  </file_references>
+  <risk_level>low</risk_level>
+  <verification>
+    - `bash -n bench/report.sh` exits 0.
+    - Run the script on the same inputs before and after the change with `BENCH_FORMAT` unset; `diff` of the markdown outputs is empty.
+    - Run with `BENCH_FORMAT=csv`; `python3 -c 'import csv,sys; r=list(csv.reader(open(sys.argv[1]))); assert len({len(x) for x in r})==1' "$BENCH_OUT/report.csv"` exits 0.
+    - Run with `BENCH_FORMAT=bogus`; confirm exit 1 and the quoted stderr message.
+    - `bash tests/smoke-test.sh` exits 0.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: research, then the single task. If the user answers that the target is a `site/` page instead, stop this spec and regenerate it for `site/` rather than adapting these steps.</strategy>
+  <constraints>
+    - Keep the script runnable under Bash 3.2 and with BSD tools on macOS (CI runs macOS).
+    - Do not add a jq requirement if `bench/report.sh` does not already have one.
+    - Tests check correctness: implement the general logic, and do not delete, skip or loosen existing assertions to get a pass; if a test is wrong, report it.
+  </constraints>
+  <out-of-scope>
+    - `bench/jev/report.sh`, the `site/` page, and the MCP server.
+    - Changing the markdown report's layout or figures.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If the data `report.sh` reads cannot yield the agreed CSV columns without re-running benchmarks, name that once, export the columns that are available, and list the missing ones. Do not run `run.sh` or `judge.sh` to fill them.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read `bench/report.sh` and `CHANGELOG.md`; confirm no placeholders or empty functions.
+  - Run `bash -n bench/report.sh` and `bash tests/smoke-test.sh` (no typecheck applies to Bash).
+  - Re-run the markdown diff and the CSV parse check.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails. Fix those and re-run the commands above.
+  - Report status for each acceptance criterion: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

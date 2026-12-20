@@ -1,0 +1,138 @@
+<context>
+  <project>Pure-Bash Agent Skill (no build step) under skills/prompt-improver/, plus mcp/ (TypeScript Cloudflare Worker) and site/ (Astro). CI is GitHub Actions (.github/workflows/ci.yml) and runs on Ubuntu and macOS.</project>
+  <scope>.github/workflows/ci.yml, every tracked *.sh file (skills/prompt-improver/scripts/**, tests/, bench/), an optional repo-root .shellcheckrc, and CHANGELOG.md.</scope>
+  <conventions>
+    - Bash 3.2 (macOS) is supported: no mapfile, no ${var,,}, and empty arrays under set -u use ${arr[@]+"${arr[@]}"}. ShellCheck may flag these idioms. They are intentional.
+    - Use printf '%s\n' instead of echo for user text. Use grep … &lt;&lt;&lt;"$VAR" instead of piping into grep. Use POSIX classes only, so BSD grep keeps working.
+    - lib/settings.sh is sourced by other scripts and must never assign SCRIPT_DIR. It uses _PI_* names, which ShellCheck will report as "unused" (SC2034) or "not assigned" (SC2154).
+    - jq's // treats false as missing, so load_settings uses explicit null checks. Do not rewrite them.
+    - Under set -o pipefail, do not pipe large strings into grep -q (SIGPIPE on Ubuntu CI).
+    - Smoke group [1/8] already runs bash -n over scripts/**/*.sh. Smoke groups [19]–[24] run backends against stub CLIs under env -i, including a PATH without jq.
+    - Update CHANGELOG.md for user-facing changes.
+  </conventions>
+  <current-behavior>CI runs `bash tests/smoke-test.sh` and the mcp job. No shell linter runs.</current-behavior>
+  <desired-behavior>A ShellCheck step runs in CI over every tracked shell script and passes. Real findings are fixed in code. Intentional idioms are suppressed with a reason.</desired-behavior>
+</context>
+
+<done>The ci.yml ShellCheck job exits 0 on the branch, `bash tests/smoke-test.sh` exits 0, and every suppression in the diff carries a one-line reason.</done>
+
+<assumptions>
+  <assumption status="confirmed">Target workflow is .github/workflows/ci.yml (source: deterministic context, recently modified files)</assumption>
+  <assumption status="confirmed">Runtime behaviour, including Bash 3.2 and BSD grep compatibility, must not change (source: CLAUDE.md)</assumption>
+  <assumption status="default" category="scope">Lint `git ls-files '*.sh'`, plus extensionless tracked files whose first line is a bash/sh shebang (for example the smoke-test `_stub`). Reason: this covers every shell script in the repo without linting node_modules or generated files.</assumption>
+  <assumption status="default" category="threshold">Fail CI at severity "style" (the ShellCheck default) with shell=bash. Reason: the repo is small, and a lower bar now avoids a second cleanup pass later. Use a lower threshold only if the finding count makes this infeasible. Report that once if it happens.</assumption>
+  <assumption status="default" category="suppression">Suppress intentional findings with an inline `# shellcheck disable=SCxxxx  # reason` on the exact line. Use .shellcheckrc only for codes that are intentional repo-wide (for example SC1091 for dynamically sourced lib files). Reason: inline suppressions stay next to the code they justify.</assumption>
+  <assumption status="default" category="runner">The lint job runs on ubuntu only. Reason: ShellCheck output does not depend on the runner OS, and the smoke suite already covers macOS.</assumption>
+</assumptions>
+
+<research>
+  Look up before task 1, from the named source:
+  - Current stable ShellCheck version and whether ubuntu-latest preinstalls it, and at which version (source: koalaman/shellcheck GitHub releases; actions/runner-images Ubuntu image readme).
+  Explore the codebase:
+  - Read CLAUDE.md "Conventions and traps", then .github/workflows/ci.yml to see the existing job structure and runner matrix.
+  - Read skills/prompt-improver/scripts/lib/settings.sh and lib/backend-common.sh before fixing anything in them.
+  Record the pinned ShellCheck version, the date checked, and the source URLs before task 1 starts.
+</research>
+
+<task id="1" name="add-shellcheck-ci-job">
+  <description>Add a pinned ShellCheck job to ci.yml.</description>
+  <approach>
+    Commit before editing:
+    - Run a pinned ShellCheck binary directly in a dedicated `shellcheck` job. Install the version recorded in research, or use the preinstalled one only if it matches that pin. Pass an explicit file list built from `git ls-files` plus the shebang check.
+    - Rejected: third-party lint actions that auto-discover files. They hide the file list and the version, and they would scan paths this repo does not intend to lint.
+  </approach>
+  <requirements>
+    - Pin the version. Print `shellcheck --version` in the log.
+    - Use `-x` with source paths resolved so that sourced lib/*.sh files are followed. Otherwise add SC1091 to .shellcheckrc with a reason.
+    - Do not change the existing smoke-test and mcp jobs.
+  </requirements>
+  <acceptance_criteria>
+    - WHEN the workflow runs on a branch with a new SC2086 violation in a tracked .sh file, the shellcheck job SHALL exit non-zero and print the file and line.
+    - WHEN no tracked script has an unsuppressed finding, the shellcheck job SHALL exit 0.
+  </acceptance_criteria>
+  <verification>
+    - Run the job's lint command locally from the repo root and confirm exit 0 after task 2.
+    - Add a throwaway `echo $UNQUOTED` line to one script, rerun the lint command, confirm a non-zero exit naming SC2086, then revert it.
+    - python3 -c "import yaml,sys; yaml.safe_load(open('.github/workflows/ci.yml'))" exits 0.
+  </verification>
+</task>
+
+<task id="2" name="fix-findings" depends-on="1">
+  <description>Fix or justify every ShellCheck finding across the linted files.</description>
+  <examples>
+    <example>
+      <input>SC2086 on `$cmd $args` in a backend script, where the args are user-influenced</input>
+      <output>Quote the variable, or build an array and expand it with ${arr[@]+"${arr[@]}"}.</output>
+      <reasoning>This is a real word-splitting and globbing bug on user text, so fix it in code.</reasoning>
+    </example>
+    <example>
+      <input>SC2034 on `_PI_SETTINGS_DIR` in lib/settings.sh, which is read by the scripts that source it</input>
+      <output>Add inline `# shellcheck disable=SC2034  # read by sourcing scripts`.</output>
+      <reasoning>The variable is used across files that ShellCheck lints separately. Deleting it would break callers.</reasoning>
+    </example>
+    <example>
+      <input>A suggestion to replace a while-read loop with mapfile, or a case pattern with ${var,,}</input>
+      <output>Keep the Bash 3.2 form and suppress the finding with a reason that names Bash 3.2.</output>
+      <reasoning>The suggested fix breaks macOS bash. Compatibility outranks the lint.</reasoning>
+    </example>
+  </examples>
+  <requirements>
+    - Fix each finding in code by default. Suppress it only when the fix would change behaviour or break Bash 3.2 or BSD tool compatibility.
+    - Keep each fix minimal. Do not restructure functions while fixing a lint.
+    - Keep exit codes 0–4 of generate-prompt.sh and the HOST_BOUNCE stdout format unchanged.
+  </requirements>
+  <acceptance_criteria>
+    - The lint command from task 1 SHALL exit 0 over the full file list.
+    - WHEN `bash tests/smoke-test.sh` runs after the fixes, it SHALL exit 0.
+    - Every `shellcheck disable` line in the diff SHALL carry a trailing reason comment.
+  </acceptance_criteria>
+  <verification>
+    - bash tests/smoke-test.sh (expect exit 0)
+    - bash skills/prompt-improver/scripts/smoke-test.sh (expect exit 0)
+    - git diff | grep -E 'shellcheck disable=SC[0-9]+' | grep -v '#.*#' (expect no output, meaning every disable has a reason)
+    - If bash 3.2 is available, run the skill smoke test under it. Otherwise list Bash 3.2 under Unconfirmed; macOS CI covers it.
+  </verification>
+</task>
+
+<task id="3" name="changelog" depends-on="2">
+  <description>Add a CHANGELOG.md entry for the new CI lint and any behaviour-visible fixes.</description>
+  <verification>
+    - git diff CHANGELOG.md shows the new entry under the unreleased section.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: research and pin, then task 1, task 2, task 3. Fix findings file by file and rerun the smoke suite after each lib/ file.</strategy>
+  <constraints>
+    - Quoting fixes in backend scripts can change argv splitting. Rerun smoke groups [19]–[24] after touching scripts/backends/ or lib/backend-common.sh.
+    - Do not "fix" the explicit null checks in load_settings, the printf usage, or the here-string grep pattern. Those are documented traps.
+    - Do not add a SCRIPT_DIR assignment to lib/settings.sh to quiet SC2154.
+    - Tests check correctness. Implement the general logic, and do not delete, skip or loosen existing smoke assertions to get a pass. If a test is wrong, report it instead of changing it.
+  </constraints>
+  <out-of-scope>
+    - Linting or reformatting TypeScript in mcp/ or site/.
+    - Adding shfmt or any formatter.
+    - Refactors not required by a finding.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If a finding cannot be fixed without breaking Bash 3.2, BSD grep, or a smoke assertion, suppress it with a reason, name it once in the report, and continue. Do not invent a workaround that changes behaviour.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read every changed file and ci.yml. Confirm there are no leftover throwaway lines and no suppressions without a reason.
+  - Run the ShellCheck lint command, then `bash tests/smoke-test.sh`.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails. Fix those and rerun the commands above.
+  - Report status for each requirement as done, partial or skipped, plus the pinned ShellCheck version and its source.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found: (finding counts by code, fixed vs suppressed)
+    Unconfirmed: (including whether Bash 3.2 was run locally)
+</check>

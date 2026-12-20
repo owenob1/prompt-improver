@@ -1,0 +1,96 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill (`skills/prompt-improver/`), plus `mcp/`, a TypeScript Cloudflare Worker serving the skill over MCP, and `site/`, an Astro + shadcn/ui page that worker serves at `/`. CI runs on GitHub Actions; Workers Builds deploys the worker.</project>
+  <scope>Rotation of production database credentials and every service that reads them. CLAUDE.md describes the MCP server as stateless, and nothing in the project context names a database, its provider, or its consumers. The target system therefore has to be identified before any change.</scope>
+  <conventions>Secrets never appear in the repository, in logs, or in command output. `bash tests/smoke-test.sh` is the full suite. `cd mcp && npm ci && npm run typecheck && npm test` covers the worker.</conventions>
+  <current-behavior>Services authenticate to the production database with the current credential.</current-behavior>
+  <desired-behavior>Every service authenticates with a new credential, and the old credential is revoked. No service has an auth outage at any point.</desired-behavior>
+</context>
+
+<done>An approved rotation runbook exists listing every consumer of the credential. In execute mode, it also means each listed service passes a health check on the new credential and a login attempt with the old credential is refused.</done>
+
+<assumptions>
+  <assumption status="confirmed">Mode is plan: produce the inventory and runbook, change nothing in production (source: the request mode).</assumption>
+  <assumption status="ask" category="scope">Which production database is this, and where does it run? Likely: a database outside this repository (Neon, Supabase, RDS, D1 or similar), or nothing at all, because the MCP worker is stateless per CLAUDE.md.</assumption>
+  <assumption status="ask" category="scope">Which services count as "all services"? Likely: the `mcp/` worker plus apps in other repositories, or only services found by the inventory in this repo.</assumption>
+  <assumption status="default" category="atomicity">Rotate with overlap: create the new credential, roll every consumer, verify, then revoke the old one. Reason: in-place password changes cause an outage for every service that has not been updated yet.</assumption>
+  <assumption status="default" category="failure-handling">If any consumer fails on the new credential, roll that consumer back to the old credential, which is still valid, and do not revoke. Reason: revocation is the only one-way step.</assumption>
+</assumptions>
+
+<research>
+  Look up before task 1, from the named source:
+  - How the identified database provider creates a second credential or role and revokes the old one (source: the provider's official docs on credential and role management).
+  - How each secret store in use sets and rolls a secret, for example `wrangler secret put` for Workers and repository or environment secrets for GitHub Actions (source: Cloudflare Workers secrets docs, GitHub Actions secrets docs).
+  Explore the codebase:
+  - Read CLAUDE.md and AGENTS.md, then run one batch of targeted searches: `git grep -n -i -E 'DATABASE_URL|DB_(USER|PASS|HOST)|POSTGRES|MYSQL|CONNECTION_STRING' -- mcp site .github skills`, and look for `wrangler` config files under `mcp/`. Stop once the consumers are known.
+  Record the source URLs before task 1 starts.
+</research>
+
+<task id="1" name="inventory-consumers">
+  <description>List every place in this repository and its deploy config that reads the production database credential.</description>
+  <requirements>
+    - For each consumer, record the service, the secret name (never the value), where the secret is stored (Worker secret, GitHub secret, env file, external host), and how it is redeployed.
+    - Mark consumers outside this repository as "reported by user" or "unknown".
+    - If no consumer exists in this repository, say so and stop at task 2's runbook skeleton.
+  </requirements>
+  <verification>
+    - Run the `git grep` from research and confirm every match appears in the inventory or is explained as a false positive.
+    - Run `git grep -n -E '(postgres|mysql)://[^ ]*:[^ @]+@'` and confirm it returns no matches. A match means a committed secret, which is reported as a finding, not printed.
+  </verification>
+</task>
+
+<task id="2" name="write-runbook" depends-on="1">
+  <description>Write an ordered rotation runbook for the user to approve.</description>
+  <approach>
+    Commit before editing:
+    - Overlapping credentials: create the new credential, roll consumers one at a time, verify each, then revoke. This is chosen over changing the existing password in place, because an in-place change breaks every consumer until each is redeployed.
+  </approach>
+  <requirements>
+    - Steps: create the new credential, update each secret store, redeploy each consumer, run its health check, revoke the old credential, and confirm the old credential is refused.
+    - Each step names its command, its rollback, and whether it is reversible. Revocation is the single irreversible step.
+    - Write the runbook to `docs/runbooks/rotate-db-credentials.md` only after the user confirms that path, or return it inline.
+  </requirements>
+  <acceptance_criteria>
+    - The runbook SHALL list every consumer from task 1.
+    - WHEN a consumer's health check fails on the new credential, the runbook SHALL roll back that consumer and halt before revocation.
+  </acceptance_criteria>
+  <verification>
+    - Confirm each task 1 consumer appears in the runbook by name.
+    - Run `git status --porcelain` and confirm no files changed except the approved runbook path.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential. Task 2 depends on the inventory.</strategy>
+  <constraints>
+    - NEVER print, log, commit, or paste a credential value. Refer to secrets by name only, because output from this run may be stored in transcripts and CI logs.
+    - Do not create, change, or revoke any credential, and do not deploy, in this plan run.
+    - Do not edit `mcp/src/generated/` or the skill scripts. Credential rotation does not touch them.
+  </constraints>
+  <out-of-scope>
+    - Changing database schema, users other than the rotated one, or service code beyond how it reads the secret.
+  </out-of-scope>
+  <risk_assessment>
+    Creating a credential and updating a secret: reversible, narrow. Redeploying a production service: reversible, moderate, so confirm with the user. Revoking the old credential: irreversible, wide, so always confirm.
+  </risk_assessment>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before touching production, deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If the database or a consumer cannot be identified from the repository, name it once as unknown and continue with the rest of the inventory and runbook. Do not invent a provider, host, or secret name.
+  </escape>
+</execution>
+
+<check>
+  - Confirm no files were changed other than an approved runbook, and re-read the runbook if it was written.
+  - Confirm no secret value appears in the output or the diff.
+  - Run `bash tests/smoke-test.sh` if any file changed.
+  - Review the diff for merge-blocking problems only: file, line, why it is wrong, how to show it fails.
+  - Report status for each requirement: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed: (include where you looked)
+</check>

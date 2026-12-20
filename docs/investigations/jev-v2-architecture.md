@@ -1,6 +1,6 @@
 # Jev v2: compile-time LLM, run-time Jev
 
-*Branch `claude/jev-fast-path-investigation` · 2026-09-23 · status: v2 built and benchmarked; it does not reach opus quality (see §10)*
+*Branch `claude/jev-fast-path-investigation` · 2026-09-23 · status: v2 built and benchmarked; it does not reach opus quality (see §10). Re-run with Cloudflare Clef in Dec 2026: same verdict, see [clef-fast-path.md](./clef-fast-path.md).*
 *Every number below comes from live calls to `jev-1.13.0` and the real `claude` CLI. The probes are reproducible from [`bench/jev/probes/`](../../bench/jev/probes).*
 
 ## 1. Verdict on v1
