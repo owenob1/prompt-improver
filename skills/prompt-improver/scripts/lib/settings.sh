@@ -177,11 +177,11 @@ _builtin_model_price() {
   case "$1" in
     opus|claude-opus-5-5) echo "4 20" ;;
     claude-opus-5|claude-opus-4-8|claude-opus-4-7|claude-opus-4-6) echo "5 25" ;;
-    sonnet|claude-sonnet-5) echo "2 10" ;;
+    sonnet|claude-sonnet-5|claude-sonnet-5-5) echo "2 10" ;;
     claude-sonnet-4-6) echo "3 15" ;;
-    haiku) echo "0.10 0.50" ;;
+    haiku|claude-haiku-5-5) echo "0.10 0.50" ;;
     claude-haiku-4-5|claude-haiku-4-5-20251001) echo "1 5" ;;
-    fable) echo "8 40" ;;
+    fable|claude-fable-5-2|claude-mythos-5-2) echo "8 40" ;;
     claude-fable-5-1|claude-fable-5|claude-mythos-5-1|claude-mythos-5) echo "10 50" ;;
     gpt-6-sol) echo "2 10" ;;
     gpt-6-astra) echo "10 50" ;;
