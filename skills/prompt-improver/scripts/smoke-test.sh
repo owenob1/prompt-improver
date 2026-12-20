@@ -1056,6 +1056,116 @@ _out=$(PROMPT_IMPROVER_TARGET_MODEL='opus;rm' bash scripts/assemble-generation-p
 bash scripts/gather-context.sh . >"$T/ctx25.out" 2>&1 || true
 grep -q '^--- TOOLS ON PATH ---' "$T/ctx25.out" && ok "gather-context lists tools on PATH" || bad "tools probe missing"
 
+echo ""
+echo "[26] config command"
+_cfg_t="$T/cfg"
+mkdir -p "$_cfg_t/home" "$_cfg_t/xdg" "$_cfg_t/proj" "$_cfg_t/nojq"
+_cfg_user="$_cfg_t/xdg/prompt-improver/settings.json"
+_cfg_proj="$_cfg_t/proj/.prompt-improver/settings.json"
+_cfg_sh="$ROOT_DIR/scripts/config.sh"
+# Run from the temp project dir with an isolated HOME and XDG_CONFIG_HOME.
+_cfgx() {
+  (cd "$_cfg_t/proj" && env -i HOME="$_cfg_t/home" XDG_CONFIG_HOME="$_cfg_t/xdg" PATH="$PATH" "$@")
+}
+# PATH with every system binary except jq (same approach as group [24]).
+for _d in /usr/bin /bin; do
+  for _f in "$_d"/*; do
+    _n=$(basename "$_f")
+    [ "$_n" = "jq" ] && continue
+    [ -e "$_cfg_t/nojq/$_n" ] || ln -s "$_f" "$_cfg_t/nojq/$_n" 2>/dev/null || true
+  done
+done
+set +e
+_out=$(_cfgx bash "$_cfg_sh" path 2>&1); _rc=$?
+if [ "$_rc" -eq 0 ] && [[ "$_out" == *"$ROOT_DIR/config/runtime-defaults.json"* ]] \
+  && [[ "$_out" == *"$ROOT_DIR/config/settings.default.json"* ]] \
+  && [[ "$_out" == *"$_cfg_user"* ]] && [[ "$_out" == *"$_cfg_proj"* ]] && [[ "$_out" == *"missing"* ]]; then
+  ok "path lists four layers; XDG_CONFIG_HOME used for user layer"
+else
+  bad "path rc=$_rc: $_out"
+fi
+_cfgx bash "$_cfg_sh" set --user enable_research false >/dev/null 2>&1; _rc=$?
+_v=$(_cfgx bash "$_cfg_sh" get enable_research 2>/dev/null)
+if [ "$_rc" -eq 0 ] && [ "$_v" = "false" ] && [ "$(jq -r '.enable_research' "$_cfg_user" 2>/dev/null)" = "false" ]; then
+  ok "set --user / get round trip for a boolean"
+else
+  bad "boolean round trip rc=$_rc get=$_v"
+fi
+_v=$(_cfgx bash -c 'source "$1/lib/settings.sh"; load_settings; printf "%s\n" "$ENABLE_RESEARCH"' _ "$ROOT_DIR/scripts" 2>/dev/null)
+[ "$_v" = "false" ] && ok "runtime reads the file config.sh wrote (same XDG path)" || bad "runtime ENABLE_RESEARCH=$_v"
+_cfgx bash "$_cfg_sh" set max_tokens 6000 >/dev/null 2>&1; _rc=$?
+_v=$(_cfgx bash "$_cfg_sh" get max_tokens 2>/dev/null)
+if [ "$_rc" -eq 0 ] && [ "$_v" = "6000" ] && [ "$(jq -r '.max_tokens' "$_cfg_proj" 2>/dev/null)" = "6000" ]; then
+  ok "set/get round trip for a number (default layer is project, cwd-relative)"
+else
+  bad "number round trip rc=$_rc get=$_v"
+fi
+_cfgx bash "$_cfg_sh" set backend gemini >/dev/null 2>&1; _rc=$?
+_v=$(_cfgx bash "$_cfg_sh" get backend 2>/dev/null)
+[ "$_rc" -eq 0 ] && [ "$_v" = "gemini" ] && ok "set/get round trip for a string" || bad "string round trip rc=$_rc get=$_v"
+_cfgx bash "$_cfg_sh" set preferred_backends '["claude","codex"]' >/dev/null 2>&1; _rc=$?
+_v=$(_cfgx bash "$_cfg_sh" get preferred_backends 2>/dev/null)
+[ "$_rc" -eq 0 ] && [ "$_v" = '["claude","codex"]' ] && ok "set/get round trip for an array" || bad "array round trip rc=$_rc get=$_v"
+_cfgx bash "$_cfg_sh" set nope 1 >/dev/null 2>&1; _rc=$?
+[ "$_rc" -eq 1 ] && ok "unknown key rejected (exit 1)" || bad "unknown key rc=$_rc"
+_cfgx bash "$_cfg_sh" set //backend gemini >/dev/null 2>&1; _rc=$?
+[ "$_rc" -eq 1 ] && ok "// comment key rejected (exit 1)" || bad "// key rc=$_rc"
+_cfgx bash "$_cfg_sh" set backend bogus >/dev/null 2>&1; _rc=$?
+[ "$_rc" -eq 1 ] && ok "unknown backend rejected (exit 1)" || bad "unknown backend rc=$_rc"
+_cfgx bash "$_cfg_sh" set model 'opus;rm -rf x' >/dev/null 2>&1; _rc=$?
+_v=$(_cfgx bash "$_cfg_sh" get model 2>/dev/null)
+if [ "$_rc" -eq 1 ] && [ -z "$_v" ] && ! grep -q 'opus;rm' "$_cfg_proj"; then
+  ok "unsafe model rejected (exit 1) and not written"
+else
+  bad "unsafe model rc=$_rc get=$_v"
+fi
+_cfgx bash "$_cfg_sh" set target_model 'gpt-6-sol' >/dev/null 2>&1; _rc=$?
+[ "$_rc" -eq 0 ] && ok "safe model id accepted" || bad "safe model rc=$_rc"
+_cfgx bash "$_cfg_sh" set skip_validate true >/dev/null 2>&1
+_cfgx bash "$_cfg_sh" preset apply ci >/dev/null 2>&1; _rc=$?
+_mt=$(_cfgx bash "$_cfg_sh" get max_tokens 2>/dev/null)
+_fs=$(_cfgx bash "$_cfg_sh" get fallback_strategy 2>/dev/null)
+_sv=$(_cfgx bash "$_cfg_sh" get skip_validate 2>/dev/null)
+if [ "$_rc" -eq 0 ] && [ "$_mt" = "6000" ] && [ "$_fs" = "error" ] && [ "$_sv" = "false" ] \
+  && [ "$(jq -r '.backend' "$_cfg_proj")" = "gemini" ] && ! jq -e 'has("//")' "$_cfg_proj" >/dev/null 2>&1; then
+  ok "preset apply merges ci and keeps other keys (no // keys written)"
+else
+  bad "preset apply rc=$_rc max_tokens=$_mt fallback=$_fs skip=$_sv"
+fi
+_out=$(_cfgx bash "$_cfg_sh" preset list 2>&1)
+[[ "$_out" == *"fast"* && "$_out" == *"thorough"* && "$_out" == *"offline"* && "$_out" == *"ci"* ]] \
+  && ok "preset list shows the four shipped presets" || bad "preset list: $_out"
+_cfgx bash "$_cfg_sh" unset max_tokens >/dev/null 2>&1; _rc=$?
+_v=$(_cfgx bash "$_cfg_sh" get max_tokens 2>/dev/null)
+if [ "$_rc" -eq 0 ] && [ "$_v" = "12000" ] && ! jq -e 'has("max_tokens")' "$_cfg_proj" >/dev/null 2>&1; then
+  ok "unset removes the key from the layer (falls back to default)"
+else
+  bad "unset rc=$_rc get=$_v"
+fi
+_out=$(_cfgx env PROMPT_IMPROVER_BACKEND=codex bash "$_cfg_sh" list 2>&1)
+_line=$(grep '^backend ' <<<"$_out")
+[[ "$_line" == *"codex"* && "$_line" == *"env PROMPT_IMPROVER_BACKEND"* ]] \
+  && ok "list shows env override and its source" || bad "env override line: $_line"
+_v=$(_cfgx env PROMPT_IMPROVER_BACKEND=codex bash "$_cfg_sh" get backend 2>/dev/null)
+[ "$_v" = "codex" ] && ok "get honours env override" || bad "get env override: $_v"
+_out=$(_cfgx bash "$_cfg_sh" list 2>&1)
+[[ "$_out" == *"preferred_backends"*"project"* ]] && ok "list names the project layer as source" || bad "list source missing"
+_cfgx bash "$_cfg_sh" >/dev/null 2>&1; _rc=$?
+[ "$_rc" -eq 1 ] && ok "no arguments is bad usage (exit 1)" || bad "no-arg rc=$_rc"
+_cfgx bash "$_cfg_sh" help >/dev/null 2>&1; _rc=$?
+[ "$_rc" -eq 0 ] && ok "help exits 0" || bad "help rc=$_rc"
+_cfgx bash "$_cfg_sh" get >/dev/null 2>&1; _rc=$?
+[ "$_rc" -eq 1 ] && ok "get without a key is bad usage (exit 1)" || bad "get no key rc=$_rc"
+_out=$(_cfgx env PATH="$_cfg_t/nojq" bash "$_cfg_sh" set enable_research true 2>&1); _rc=$?
+if [ "$_rc" -eq 1 ] && [[ "$_out" == *"needs jq"* && "$_out" == *"$_cfg_proj"* ]]; then
+  ok "no-jq set exits 1 and names the file to edit by hand"
+else
+  bad "no-jq set rc=$_rc: $_out"
+fi
+_out=$(_cfgx env PATH="$_cfg_t/nojq" bash "$_cfg_sh" list 2>&1); _rc=$?
+[ "$_rc" -eq 0 ] && ok "no-jq list still works" || bad "no-jq list rc=$_rc: $_out"
+set -e
+
 # Optional: gather-context should not crash
 echo ""
 echo "[extra] gather-context.sh"

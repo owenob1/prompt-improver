@@ -1,0 +1,6 @@
+{
+  "//": "Headless only, validate every output, hard-fail instead of handing back to the host.",
+  "headless_only": true,
+  "skip_validate": false,
+  "fallback_strategy": "error"
+}

@@ -14,7 +14,7 @@ set -euo pipefail
 _PI_SETTINGS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _PI_ROOT_DIR="$(cd "$_PI_SETTINGS_DIR/../.." && pwd)"
 
-CONFIG_DIR="${PROMPT_IMPROVER_CONFIG_DIR:-$HOME/.config/prompt-improver}"
+CONFIG_DIR="${PROMPT_IMPROVER_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/prompt-improver}"
 PROJECT_CONFIG_DIR="${PROMPT_IMPROVER_PROJECT_CONFIG_DIR:-.prompt-improver}"
 
 RUNTIME_DEFAULTS="$_PI_ROOT_DIR/config/runtime-defaults.json"
