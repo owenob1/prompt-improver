@@ -1,0 +1,72 @@
+# Imported from .github/workflows by Overlane. Edit freely; jobs that stayed on GitHub Actions are not here.
+version: 1
+name: ci
+on:
+  push:
+    branches:
+      - main
+  pullRequest:
+    branches:
+      - main
+jobs:
+  mcp:
+    runsOn: standard
+    timeoutMinutes: 15
+    needs: []
+    cache:
+      keyFiles:
+        - package-lock.json
+      paths:
+        - ~/.npm
+    secrets: []
+    env: {}
+    affectedTests: false
+    steps:
+      - name: Install
+        run: npm ci
+        test: false
+      - name: Install and check the info page
+        run: cd site && npm ci && npx astro check && npm run check:tokens
+        test: false
+      - name: Typecheck
+        run: npm run typecheck
+        test: false
+      - name: Test (includes parity with the bash validator and assembler)
+        run: npm test
+        test: false
+      - name: Bundle check
+        run: npx wrangler deploy --dry-run --outdir dist
+        test: false
+  publish:
+    runsOn: standard
+    timeoutMinutes: 5
+    needs: []
+    secrets: []
+    env:
+      REGISTRY: https://tools.oweninnes.com
+    paths:
+      - tool.json
+      - "**/SKILL.md"
+      - .github/workflows/publish-tool.yml
+    affectedTests: false
+    steps:
+      - name: Check listed URLs respond
+        run: |
+          jq -r '.homepage, (.surfaces[] | if .type == "mcp" then (.health // empty) else (.url // empty) end)' tool.json |
+            sort -u | while read -r url; do
+              curl -fsS -o /dev/null --max-time 20 "$url" || { echo "::error::$url did not respond"; exit 1; }
+            done
+        test: false
+      - name: Publish
+        run: |
+          skill_path=$(jq -r '[.surfaces[] | select(.type == "skill") | .path][0] // empty' tool.json)
+          if [ -n "$skill_path" ]; then
+            jq -n --slurpfile m tool.json --rawfile s "$skill_path" '{manifest: $m[0], skill: $s}' > body.json
+          else
+            jq -n --slurpfile m tool.json '{manifest: $m[0]}' > body.json
+          fi
+          token=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$REGISTRY" | jq -r .value)
+          curl -sS --fail-with-body -X POST "$REGISTRY/api/registry/publish" \
+            -H "Authorization: Bearer $token" -H 'content-type: application/json' --data @body.json
+        test: false

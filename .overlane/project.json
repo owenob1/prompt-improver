@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "guard": {
+    "aiSignatures": "refuse"
+  },
+  "commands": {
+    "test": [
+      "chmod +x tests/smoke-test.sh",
+      "bash tests/smoke-test.sh",
+      "cd mcp && npm run test"
+    ],
+    "install": "cd mcp && npm ci",
+    "typecheck": [
+      "cd mcp && npm run typecheck"
+    ]
+  }
+}
