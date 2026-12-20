@@ -223,7 +223,19 @@ function stopWithQuestions(questions: OpenQuestion[]): string {
   return `Stop. The spec still has ${questions.length} open questions after ${MAX_CLARIFY_ROUNDS} rounds. Show the user the spec with its questions listed first, and do not carry it out until they answer.`;
 }
 
-export function createServer(): McpServer {
+/** Per-user defaults from the caller's account; only filled for signed-in callers. */
+export interface ServerDefaults {
+  default_mode?: Mode | null;
+  target_model?: string | null;
+  playbook?: string | null;
+}
+
+export interface ServerOptions {
+  defaults?: ServerDefaults | null;
+}
+
+export function createServer(opts: ServerOptions = {}): McpServer {
+  const defaults = opts.defaults ?? {};
   const server = new McpServer(
     { name: SERVER_NAME, title: 'Prompt Improver', version: SERVER_VERSION, icons: [ICON] },
     {
@@ -298,7 +310,9 @@ export function createServer(): McpServer {
       icons: [ICON]
     },
     async ({ request, mode, context, target_model, capabilities }, ctx) => {
-      let chosen: Mode | undefined = mode;
+      // An explicit argument wins; then the caller's saved default; then ask.
+      let chosen: Mode | undefined = mode ?? defaults.default_mode ?? undefined;
+      target_model = target_model ?? defaults.target_model ?? undefined;
       if (!chosen) {
         const answer = acceptedContent(ctx.mcpReq.inputResponses, 'mode', ModeAnswer);
         if (answer) {

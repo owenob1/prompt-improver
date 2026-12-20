@@ -6,7 +6,7 @@ import {
   verifyRegistrationResponse
 } from '@simplewebauthn/server';
 import type { OAuthHelpers } from '@cloudflare/workers-oauth-provider';
-import { b64url, cookie, randomId, readCookie, seal, unseal } from './crypto.js';
+import { cookie, randomId, readCookie, seal, unseal } from './crypto.js';
 import { AccountStore, MAX_PASSKEYS_PER_USER, MAX_PLAYBOOK_CHARS, type UserSettings } from './store.js';
 
 export const SESSION_COOKIE = 'pi_session';
@@ -115,7 +115,7 @@ export async function handleAuth(request: Request, url: URL, deps: AuthDeps): Pr
       rpID,
       userName: name,
       userDisplayName: name,
-      userID: new TextEncoder().encode(userId),
+      userID: new Uint8Array(new TextEncoder().encode(userId)),
       attestationType: 'none',
       excludeCredentials: exclude,
       authenticatorSelection: { residentKey: 'required', userVerification: 'preferred' }
@@ -151,7 +151,7 @@ export async function handleAuth(request: Request, url: URL, deps: AuthDeps): Pr
       publicKey: cred.publicKey,
       counter: cred.counter,
       transports: cred.transports,
-      name: cleanName((body as Json).name, '', 64) || null || undefined
+      name: cleanName(body.name, '', 64) || undefined
     });
     const headers = new Headers();
     headers.append('set-cookie', clearCookie(CHALLENGE_COOKIE, url));
@@ -376,4 +376,3 @@ export async function handleAuthorize(request: Request, url: URL, deps: AuthDeps
   return page('Connect an app', body, new Headers(tx.headers));
 }
 
-export { b64url };

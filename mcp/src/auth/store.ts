@@ -17,7 +17,7 @@ export const MAX_PASSKEYS_PER_USER = 10;
 export interface StoredPasskey {
   id: string;
   user_id: string;
-  public_key: Uint8Array;
+  public_key: Uint8Array<ArrayBuffer>;
   counter: number;
   transports: string[];
 }
@@ -31,9 +31,10 @@ function today(now = Date.now()): string {
   return new Date(now).toISOString().slice(0, 10);
 }
 
-function toBytes(value: unknown): Uint8Array {
-  if (value instanceof Uint8Array) return value;
-  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+function toBytes(value: unknown): Uint8Array<ArrayBuffer> {
+  // Always a fresh copy: D1 hands back ArrayBuffer, number[] or a view, depending on the runtime.
+  if (value instanceof Uint8Array) return new Uint8Array(value);
+  if (value instanceof ArrayBuffer) return new Uint8Array(value.slice(0));
   if (Array.isArray(value)) return Uint8Array.from(value as number[]);
   throw new TypeError('public_key is not bytes');
 }
