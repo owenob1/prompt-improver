@@ -64,7 +64,7 @@ describe('discovery', () => {
 
   test('tools/list is ordered, typed and cacheable', async () => {
     const { result } = await rpc('tools/list');
-    expect(result.tools.map((t: Json) => t.name)).toEqual(['improve_prompt', 'validate_prompt']);
+    expect(result.tools.map((t: Json) => t.name)).toEqual(['improve_prompt', 'validate_prompt', 'web_search']);
     for (const t of result.tools) {
       if (t.name === 'validate_prompt') expect(t.outputSchema).toBeDefined();
       expect(t.annotations.readOnlyHint).toBe(true);
@@ -223,7 +223,7 @@ describe('http surface', () => {
     );
     expect(wrong.status).toBe(401);
     const ok = await rpc('tools/list', {}, { env, auth: 'Bearer s3cret' });
-    expect(ok.result.tools.length).toBe(2);
+    expect(ok.result.tools.length).toBe(3);
   });
 
   test('a 2025-era client is served statelessly', async () => {
@@ -394,7 +394,7 @@ describe('transports and protocol versions', () => {
     );
     expect(init.result.protocolVersion).toBe(version);
     const tools = await legacy('tools/list', {}, version, 2);
-    expect(tools.result.tools.map((t: Json) => t.name)).toEqual(['improve_prompt', 'validate_prompt']);
+    expect(tools.result.tools.map((t: Json) => t.name)).toEqual(['improve_prompt', 'validate_prompt', 'web_search']);
     const improved = await legacy('tools/call', { name: 'improve_prompt', arguments: { request: 'add a flag', mode: 'execute' } }, version, 3);
     expect(imp(improved.result).mode).toBe('execute');
     const validated = await legacy(

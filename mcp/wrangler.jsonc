@@ -34,6 +34,13 @@
   "ai": { "binding": "AI" },
   // optional: /mcp works without a token, and a token or OAuth sign-in adds saved defaults and usage.
   // required: every /mcp call needs a token or OAuth sign-in. STATE_KEY (secret) is required for accounts.
-  "vars": { "AUTH_MODE": "optional", "TRY_MODEL": "@cf/deepseek-ai/deepseek-v4.1-flash-1214", "TRY_DAILY_CAP": "500" }
+  "vars": {
+    "AUTH_MODE": "optional",
+    "TRY_MODEL": "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
+    "TRY_DAILY_CAP": "500",
+    // web_search tool for signed-in callers (AI Gateway Web Search, Ceramic by default, about $0.25 per 1,000).
+    "WEB_SEARCH": "on",
+    "SEARCH_DAILY_CAP": "100"
+  }
   // Optional secret: `wrangler secret put AUTH_TOKEN` for one shared static bearer token on /mcp.
 }

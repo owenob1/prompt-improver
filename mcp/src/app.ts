@@ -5,9 +5,15 @@ import { AccountStore, type UserSettings } from './auth/store.js';
 import { handleTry, type TryEnv } from './try.js';
 import { PACK } from './generated/pack.js';
 import { setStateKey } from './handle.js';
-import { createServer, SERVER_NAME, SERVER_VERSION } from './server.js';
+import { createServer, SERVER_NAME, SERVER_VERSION, type SearchItem, type WebSearch } from './server.js';
 
 export interface Env extends TryEnv {
+  /** "on" offers the web_search tool to signed-in callers (needs the AI binding). */
+  WEB_SEARCH?: string;
+  /** Searches per user per UTC day. Default 100. */
+  SEARCH_DAILY_CAP?: string;
+  /** Web Search provider: ceramic (default), exa or linkup. */
+  SEARCH_PROVIDER?: string;
   /** When set, /mcp requires `Authorization: Bearer <AUTH_TOKEN>` (same as the previous worker). */
   AUTH_TOKEN?: string;
   /** HMAC key (at least 32 bytes) that signs improve → validate handles. Unset: handles are unsigned. */
@@ -37,9 +43,39 @@ export const PUBLIC_URL = 'https://prompt-improver.oweninnes.com/mcp';
 
 // One handler per isolate; it builds a fresh McpServer for every request, with the caller's
 // saved defaults passed through authInfo.extra (the SDK never fills authInfo from headers).
-const mcp = createMcpHandler((ctx) => createServer({ defaults: (ctx.authInfo?.extra?.defaults as UserSettings | undefined) ?? null }), {
-  onerror: (error) => console.error('mcp:', error.message)
-});
+const mcp = createMcpHandler(
+  (ctx) =>
+    createServer({
+      defaults: (ctx.authInfo?.extra?.defaults as UserSettings | undefined) ?? null,
+      search: (ctx.authInfo?.extra?.search as WebSearch | undefined) ?? null
+    }),
+  {
+    onerror: (error) => console.error('mcp:', error.message)
+  }
+);
+
+/** Server-side web search for one signed-in caller (AI Gateway Web Search), with a daily cap per user. */
+function searchFor(env: Env, userId: string): WebSearch | null {
+  const ai = env.AI as (TryEnv['AI'] & { websearch?: (input: Record<string, unknown>) => Promise<Response | unknown> }) | undefined;
+  if (!ai?.websearch || env.WEB_SEARCH !== 'on') return null;
+  const cap = Number(env.SEARCH_DAILY_CAP ?? 100) || 100;
+  return async (query, limit) => {
+    if (env.OAUTH_KV) {
+      const key = `search-count:${userId}:${new Date().toISOString().slice(0, 10)}`;
+      const used = Number((await env.OAUTH_KV.get(key)) ?? '0') || 0;
+      if (used >= cap) return `the daily limit of ${cap} searches is used up; search with your own tools`;
+      await env.OAUTH_KV.put(key, String(used + 1), { expirationTtl: 2 * 86400 });
+    }
+    try {
+      const res = await ai.websearch!({ gatewayId: env.TRY_GATEWAY || 'default', query, limit, provider: env.SEARCH_PROVIDER || undefined });
+      const body = (res instanceof Response ? await res.json() : res) as { items?: SearchItem[] };
+      return (body.items ?? []).filter((i) => typeof i?.url === 'string').slice(0, limit);
+    } catch (error) {
+      console.error('mcp: web search failed:', (error as Error).message);
+      return 'the search failed; try again, or continue without search';
+    }
+  };
+}
 
 /** The OAuth-required alias: clients that only sign in after a 401 connect here. */
 export const OAUTH_MCP_PATH = '/mcp/oauth';
@@ -138,7 +174,7 @@ async function serveMcp(request: Request, env: Env, ctx: ExecutionContext, who: 
       token: 'redacted',
       clientId: who.via,
       scopes: ['mcp'],
-      extra: { userId: who.userId, via: who.via, defaults }
+      extra: { userId: who.userId, via: who.via, defaults, search: who.userId ? searchFor(env, who.userId) : null }
     }
   });
 }
@@ -151,7 +187,7 @@ async function route(request: Request, env: Env, url: URL, oauth?: OAuthHelpers)
       version: SERVER_VERSION,
       skill_version: PACK.skillVersion,
       endpoint: '/mcp',
-      tools: ['improve_prompt', 'validate_prompt'],
+      tools: ['improve_prompt', 'validate_prompt', 'web_search'],
       accounts: accountsEnabled(env)
     });
   }

@@ -298,3 +298,65 @@ describe('OAuth for MCP clients', () => {
     expect(res.status).toBe(403);
   });
 });
+
+describe('web_search', () => {
+  async function search(env: Env, auth: string | undefined, args: Json) {
+    const res = await mcpCall(env, 'tools/call', { name: 'web_search', arguments: args }, auth);
+    expect(res.status).toBe(200);
+    return ((await res.json()) as Json).result as Json;
+  }
+
+  function aiWith(items: Json[], seen: Json[] = []) {
+    return {
+      run: async () => ({}),
+      websearch: async (input: Json) => {
+        seen.push(input);
+        return new Response(JSON.stringify({ items, metadata: { query: input.query } }));
+      }
+    };
+  }
+
+  test('signed-in callers get results; anonymous callers and a switched-off server get an explanation', async () => {
+    const seen: Json[] = [];
+    const items = [
+      { url: 'https://example.com/a', title: 'A', description: 'first '.repeat(200) },
+      { url: 'https://example.com/b', title: '', description: 'second' },
+      { title: 'no url' }
+    ];
+    const env = makeEnv({ AI: aiWith(items, seen), WEB_SEARCH: 'on' });
+    const b = new Browser(env);
+    await b.signUp();
+    const { token } = (await (await b.fetch('/auth/tokens', { method: 'POST', json: { name: 't' } })).json()) as Json;
+
+    const ok = await search(env, `Bearer ${token}`, { query: 'astro 7 release notes', limit: 3 });
+    expect(ok.isError).toBeFalsy();
+    const text = ok.content[0].text as string;
+    expect(text).toContain('2 results for "astro 7 release notes"');
+    expect(text).toContain('1. A\nhttps://example.com/a');
+    expect(text).toContain('2. https://example.com/b');
+    expect(text).toContain('…');
+    expect(text.length).toBeLessThan(1500);
+    expect(seen[0]).toMatchObject({ query: 'astro 7 release notes', limit: 3, gatewayId: 'default' });
+
+    const anon = await search(env, undefined, { query: 'astro 7' });
+    expect(anon.isError).toBe(true);
+    expect(anon.content[0].text).toContain('signed-in caller');
+
+    const off = makeEnv({ AI: aiWith(items) });
+    const b2 = new Browser(off);
+    await b2.signUp();
+    const t2 = ((await (await b2.fetch('/auth/tokens', { method: 'POST', json: { name: 't' } })).json()) as Json).token;
+    expect((await search(off, `Bearer ${t2}`, { query: 'astro 7' })).isError).toBe(true);
+  });
+
+  test('daily cap per user', async () => {
+    const env = makeEnv({ AI: aiWith([{ url: 'https://example.com', title: 'x' }]), WEB_SEARCH: 'on', SEARCH_DAILY_CAP: '1' });
+    const b = new Browser(env);
+    await b.signUp();
+    const { token } = (await (await b.fetch('/auth/tokens', { method: 'POST', json: { name: 't' } })).json()) as Json;
+    expect((await search(env, `Bearer ${token}`, { query: 'one' })).isError).toBeFalsy();
+    const second = await search(env, `Bearer ${token}`, { query: 'two' });
+    expect(second.isError).toBe(true);
+    expect(second.content[0].text).toContain('daily limit of 1');
+  });
+});
