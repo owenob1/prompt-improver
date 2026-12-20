@@ -1236,6 +1236,137 @@ _hk "$HT/proj" protect-paths.sh "$J_ABS"
 if [ "$HK_RC" -eq 2 ]; then ok "protected-paths matches absolute paths under cwd"; else bad "absolute protected rc=$HK_RC"; fi
 _hk "$HT/proj" protect-paths.sh "$J_SRC"
 if [ "$HK_RC" -eq 0 ]; then ok "protected-paths allows unlisted paths"; else bad "unlisted rc=$HK_RC"; fi
+echo "[29] playbook: add, list, dedupe, remove, learn, promote, assembler, cap"
+PB="$T/pb"
+mkdir -p "$PB/proj" "$PB/home" "$PB/xdg"
+PBF="$PB/proj/playbook.md"
+PBE=(env HOME="$PB/home" XDG_CONFIG_HOME="$PB/xdg" PROMPT_IMPROVER_PLAYBOOK_FILE="$PBF")
+# add writes a bullet under ## Rules; an exact repeat is skipped
+"${PBE[@]}" bash scripts/playbook.sh add "Run bash -n on every script" >/dev/null || true
+"${PBE[@]}" bash scripts/playbook.sh add "Run bash -n on every script" >"$T/pb-dup.out" || true
+if grep -Fxq -- "## Rules" "$PBF" && grep -Fxq -- "- Run bash -n on every script" "$PBF" \
+  && grep -q "already in" "$T/pb-dup.out" \
+  && [ "$(grep -Fxc -- "- Run bash -n on every script" "$PBF")" = 1 ]; then
+  ok "add writes under ## Rules and an exact repeat is deduplicated"
+else
+  bad "add/dedupe: $(cat "$PBF")"
+fi
+# control and Unicode Tag characters are removed; the rule stays one line
+"${PBE[@]}" bash scripts/playbook.sh add $'two\x01lines\x7f here' >/dev/null || true
+"${PBE[@]}" bash scripts/playbook.sh add $'Hidden\363\240\200\201 rule' >/dev/null || true
+if grep -Fxq -- "- twolines here" "$PBF" && grep -Fxq -- "- Hidden rule" "$PBF"; then
+  ok "add strips control and Unicode Tag characters"
+else
+  bad "add sanitising: $(cat "$PBF")"
+fi
+"${PBE[@]}" bash scripts/playbook.sh list >"$T/pb-list.out" || true
+grep -q '\[rule\] Run bash -n on every script' "$T/pb-list.out" && ok "list numbers every bullet with its kind" || bad "list output: $(cat "$T/pb-list.out")"
+
+# learn: a warning becomes a candidate only on its second sighting
+printf '%s\n' 'WARN: emphasis saturation above 20%' >"$T/pb-w1.txt"
+printf '%s\n' 'WARN: emphasis saturation above 20%' 'WARN: keep steps short' >"$T/pb-w2.txt"
+"${PBE[@]}" bash scripts/playbook.sh learn "$T/pb-w1.txt" >/dev/null || true
+if ! grep -q 'Avoid: emphasis' "$PBF"; then ok "learn: one sighting adds no candidate"; else bad "learn: candidate after one sighting"; fi
+"${PBE[@]}" bash scripts/playbook.sh learn "$T/pb-w2.txt" >/dev/null || true
+sed -n '/^## Candidates$/,$p' "$PBF" >"$T/pb-cand.txt"
+if grep -Fxq -- "- Avoid: emphasis saturation above 20%" "$T/pb-cand.txt"; then
+  ok "learn: second sighting appends an Avoid candidate under ## Candidates"
+else
+  bad "learn: no candidate after two sightings: $(cat "$PBF")"
+fi
+"${PBE[@]}" bash scripts/playbook.sh learn "$T/pb-w1.txt" >/dev/null || true
+if [ "$(grep -Fxc -- "- Avoid: emphasis saturation above 20%" "$PBF")" = 1 ] \
+  && [ "$(awk -F '\t' '$2 == "emphasis saturation above 20%" { print $1 }' "$PB/proj/playbook.counts")" = 3 ]; then
+  ok "learn: a third sighting does not duplicate the candidate (count kept in playbook.counts)"
+else
+  bad "learn count: $(cat "$PB/proj/playbook.counts")"
+fi
+"${PBE[@]}" bash scripts/playbook.sh learn "$T/pb-w2.txt" >/dev/null || true
+"${PBE[@]}" bash scripts/playbook.sh learn "$T/pb-w2.txt" >/dev/null || true
+grep -Fxq -- "- Avoid: keep steps short" "$PBF" && ok "a second warning reaches candidate status on its own second run" \
+  || bad "keep steps short not a candidate after two runs"
+
+# promote moves a candidate under ## Rules; a rule cannot be promoted
+n=$("${PBE[@]}" bash scripts/playbook.sh list | awk '/\[candidate\] Avoid: emphasis/ { sub(/\./, "", $1); print $1; exit }')
+"${PBE[@]}" bash scripts/playbook.sh promote "$n" >/dev/null || true
+sed -n '/^## Rules$/,/^## Candidates$/p' "$PBF" >"$T/pb-rules.txt"
+if grep -Fxq -- "- Avoid: emphasis saturation above 20%" "$T/pb-rules.txt"; then ok "promote moves a candidate under ## Rules"; else bad "promote: $(cat "$PBF")"; fi
+if "${PBE[@]}" bash scripts/playbook.sh promote 1 >/dev/null 2>&1; then bad "promote accepted a rule"; else ok "promote refuses a bullet that is not a candidate"; fi
+
+# the assembler feeds rules, not candidates, and puts the block before the raw request
+"${PBE[@]}" bash scripts/assemble-generation-prompt.sh "add a flag" >"$T/pb-asm.out" 2>/dev/null || true
+ASMPB=$(cat "$T/pb-asm.out")
+if [[ "$ASMPB" == *"=== PROJECT PLAYBOOK (rules learned from earlier runs) ==="* ]] \
+  && [[ "$ASMPB" == *"- Avoid: emphasis saturation above 20%"* ]] \
+  && [[ "$ASMPB" == *"- twolines here"* ]] \
+  && [[ "$ASMPB" != *"keep steps short"* ]] \
+  && awk '/END PROJECT PLAYBOOK/ { e = NR } /RAW USER REQUEST/ { r = NR } END { exit !(e > 0 && e < r) }' "$T/pb-asm.out"; then
+  ok "assembler includes promoted rules, skips candidates, and places the block before the request"
+else
+  bad "assembler playbook block: $(sed -n '/PROJECT PLAYBOOK/,/END PROJECT/p' "$T/pb-asm.out" | head -12)"
+fi
+
+# generation.include_playbook=false omits the block
+printf '%s\n' '{"generation":{"include_playbook":false}}' >"$PB/proj/settings.json"
+"${PBE[@]}" PROMPT_IMPROVER_PROJECT_CONFIG_DIR="$PB/proj" bash scripts/assemble-generation-prompt.sh "add a flag" >"$T/pb-off.out" 2>/dev/null || true
+if [[ "$(cat "$T/pb-off.out")" != *"PROJECT PLAYBOOK"* ]]; then ok "include_playbook=false omits the block"; else bad "include_playbook=false still includes the block"; fi
+rm -f "$PB/proj/settings.json"
+
+# the cap: 40 bullets, then 6000 bytes, each with a note on what was left out
+mkdir -p "$PB/cap"
+awk 'BEGIN { for (i = 1; i <= 45; i++) printf "- Rule number %d\n", i }' >"$PB/cap/bullets.md"
+awk 'BEGIN { for (i = 0; i < 30; i++) { s = sprintf("%03d ", i); while (length(s) < 200) s = s "x"; print "- " s } }' >"$PB/cap/bytes.md"
+"${PBE[@]}" PROMPT_IMPROVER_PLAYBOOK_FILE="$PB/cap/bullets.md" bash scripts/assemble-generation-prompt.sh "x" >"$T/pb-cap.out" 2>/dev/null || true
+CAPBLK=$(sed -n '/=== PROJECT PLAYBOOK/,/=== END PROJECT PLAYBOOK/p' "$T/pb-cap.out")
+if [ "$(grep -c '^- Rule number' <<<"$CAPBLK")" = 40 ] && [[ "$CAPBLK" == *"5 more rules omitted"* ]]; then
+  ok "cap: 40 bullets kept and the rest counted in a note"
+else
+  bad "bullet cap: $(grep -c '^- Rule number' <<<"$CAPBLK") bullets"
+fi
+"${PBE[@]}" PROMPT_IMPROVER_PLAYBOOK_FILE="$PB/cap/bytes.md" bash scripts/assemble-generation-prompt.sh "x" >"$T/pb-cap2.out" 2>/dev/null || true
+CAPBLK2=$(sed -n '/=== PROJECT PLAYBOOK/,/=== END PROJECT PLAYBOOK/p' "$T/pb-cap2.out")
+if [ "$(grep -c '^- [0-9]' <<<"$CAPBLK2")" = 29 ] && [[ "$CAPBLK2" == *"1 more rules omitted"* ]]; then
+  ok "cap: 6000 bytes hold 29 of these 203-byte bullets"
+else
+  bad "byte cap: $(grep -c '^- [0-9]' <<<"$CAPBLK2") bullets"
+fi
+
+# learn never fails a run: with learn_playbook on, a run still returns the validator's result
+PBE2="$PB/e2e"
+mkdir -p "$PBE2/p"
+printf '%s\n' '<task id="1"><verification>npm test</verification></task>' '<check>Re-read every changed file.</check>' >"$T/pb-warn.xml"
+set +e
+run_gen STUB_FIXTURE="$T/pb-warn.xml" XDG_CONFIG_HOME="$PB/xdg" PROMPT_IMPROVER_PROJECT_CONFIG_DIR="$PBE2/p" \
+  PROMPT_IMPROVER_LEARN_PLAYBOOK=true bash scripts/generate-prompt.sh --raw-input "x" >"$T/pb-g1.out" 2>"$T/pb-g1.err"; _rc1=$?
+run_gen STUB_FIXTURE="$T/pb-warn.xml" XDG_CONFIG_HOME="$PB/xdg" PROMPT_IMPROVER_PROJECT_CONFIG_DIR="$PBE2/p" \
+  PROMPT_IMPROVER_LEARN_PLAYBOOK=true bash scripts/generate-prompt.sh --raw-input "x" >"$T/pb-g2.out" 2>"$T/pb-g2.err"; _rc2=$?
+set -e
+if { [ "$_rc2" = 0 ] || [ "$_rc2" = 4 ]; } && grep -q '<task' "$T/pb-g2.out" && grep -q '^- Avoid: ' "$PBE2/p/playbook.md"; then
+  ok "generate-prompt learn_playbook=true: two runs produce a candidate, body still printed (rc=$_rc2)"
+else
+  bad "learn in generate-prompt rc=$_rc2: $(tail -3 "$T/pb-g2.err")"
+fi
+PBE3="$PB/e2e-off"
+mkdir -p "$PBE3/p"
+set +e
+run_gen STUB_FIXTURE="$T/pb-warn.xml" XDG_CONFIG_HOME="$PB/xdg" PROMPT_IMPROVER_PROJECT_CONFIG_DIR="$PBE3/p" \
+  bash scripts/generate-prompt.sh --raw-input "x" >"$T/pb-g3.out" 2>"$T/pb-g3.err"; _rc3=$?
+set -e
+if [ ! -e "$PBE3/p/playbook.counts" ] && [ ! -e "$PBE3/p/playbook.md" ]; then
+  ok "learn_playbook defaults to off: no playbook files written"
+else
+  bad "learn ran by default"
+fi
+mkdir -p "$PB/e2e-broken/p/playbook.md"
+set +e
+run_gen STUB_FIXTURE="$T/pb-warn.xml" XDG_CONFIG_HOME="$PB/xdg" PROMPT_IMPROVER_PROJECT_CONFIG_DIR="$PB/e2e-broken/p" \
+  PROMPT_IMPROVER_LEARN_PLAYBOOK=true bash scripts/generate-prompt.sh --raw-input "x" >"$T/pb-g4.out" 2>"$T/pb-g4.err"; _rc4=$?
+set -e
+if { [ "$_rc4" = 0 ] || [ "$_rc4" = 4 ]; } && grep -q '<task' "$T/pb-g4.out"; then
+  ok "an unusable playbook file never fails the run (rc=$_rc4)"
+else
+  bad "broken playbook failed the run rc=$_rc4: $(tail -3 "$T/pb-g4.err")"
+fi
 
 # Optional: gather-context should not crash
 echo ""

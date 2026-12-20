@@ -619,6 +619,20 @@ describe('grounding inputs (2.1.0)', () => {
     );
   });
 
+  test('playbook rules are added as a PROJECT PLAYBOOK block, candidates are not', async () => {
+    const playbook = '## Rules\n- Keep the export format stable.\n\n## Candidates\n- Avoid: unproven idea\n';
+    const { result } = await call('improve_prompt', { request: 'rename the export helper', mode: 'plan', playbook });
+    const { instructions } = imp(result);
+    expect(instructions).toContain('=== PROJECT PLAYBOOK (rules learned from earlier runs) ===');
+    expect(instructions).toContain('- Keep the export format stable.\n');
+    expect(instructions).not.toContain('unproven idea');
+  });
+
+  test('a playbook over 6000 characters is rejected', async () => {
+    const res = await call('improve_prompt', { request: 'x', mode: 'plan', playbook: 'x'.repeat(6001) });
+    expect(JSON.stringify(res)).toMatch(/playbook is over 6,000 characters/);
+  });
+
   test('an unsafe target_model is rejected', async () => {
     const res = await call('improve_prompt', { request: 'x', mode: 'plan', target_model: 'opus; rm -rf /' });
     expect(JSON.stringify(res)).toMatch(/target_model may hold only/);

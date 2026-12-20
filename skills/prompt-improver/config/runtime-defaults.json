@@ -474,6 +474,7 @@
     "include_chaining": true,
     "include_examples": true,
     "include_system_prompt": true,
+    "include_playbook": true,
     "system_prompt_path": "assets/generation-agent-prompt.md",
     "xml_template_path": "references/xml-template.md",
     "principles_path": "references/prompting-principles.md",

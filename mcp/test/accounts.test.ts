@@ -4,6 +4,7 @@ import { describe, expect, test } from 'vitest';
 import { handleRequest, type Env } from '../src/app.js';
 import { SoftAuthenticator } from './stubs/authenticator.js';
 import { makeD1, makeKV } from './stubs/bindings.js';
+import { b64url } from '../src/auth/crypto.js';
 
 const ORIGIN = 'https://example.test';
 type Json = Record<string, any>;
@@ -82,7 +83,7 @@ async function improve(env: Env, auth?: string, args: Json = { request: 'add a d
   const res = await mcpCall(env, 'tools/call', { name: 'improve_prompt', arguments: args }, auth);
   expect(res.status).toBe(200);
   const body = (await res.json()) as Json;
-  return body.result.content[0].text as string;
+  return (body.result.content as Json[]).map((c) => c.text ?? '').join('\n');
 }
 
 describe('accounts off', () => {
@@ -179,11 +180,13 @@ describe('API tokens', () => {
     const env = makeEnv();
     const b = new Browser(env);
     await b.signUp();
-    const put = await b.fetch('/auth/settings', { method: 'PUT', json: { default_mode: 'execute', target_model: 'gpt-6-sol' } });
+    const put = await b.fetch('/auth/settings', { method: 'PUT', json: { default_mode: 'execute', target_model: 'gpt-6-sol', playbook: '## Rules\n- Always run the linter before committing.\n' } });
     expect(put.status).toBe(200);
     const { token } = (await (await b.fetch('/auth/tokens', { method: 'POST', json: { name: 't' } })).json()) as Json;
     const out = await improve(env, `Bearer ${token}`);
     expect(out).toContain('mode: execute');
+    expect(out).toContain('=== PROJECT PLAYBOOK');
+    expect(out).toContain('- Always run the linter before committing.');
     // An explicit argument still wins.
     expect(await improve(env, `Bearer ${token}`, { request: 'x', mode: 'plan' })).toContain('mode: plan');
     expect((await b.fetch('/auth/settings', { method: 'PUT', json: { target_model: 'bad;id' } })).status).toBe(400);
@@ -219,7 +222,7 @@ describe('OAuth for MCP clients', () => {
     expect(reg.status).toBe(201);
     const client = (await reg.json()) as Json;
 
-    const verifier = randomBytes(32).toString('base64url');
+    const verifier = b64url(new Uint8Array(randomBytes(32)));
     const challenge = createHash('sha256').update(verifier).digest('base64url');
     const authorize = `/oauth/authorize?${new URLSearchParams({
       response_type: 'code',

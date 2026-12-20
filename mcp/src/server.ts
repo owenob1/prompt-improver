@@ -291,6 +291,13 @@ export function createServer(opts: ServerOptions = {}): McpServer {
           .regex(/^[A-Za-z0-9._:/@+[\]-]+$/, 'target_model may hold only letters, digits and . _ : / @ + [ ] -')
           .optional()
           .describe('The model that will carry out the spec, e.g. claude-opus-5-5, gpt-6-sol, gemini-3-pro. Adds notes for its family. Usually your own model.'),
+        playbook: z
+          .string()
+          .max(6000, 'playbook is over 6,000 characters: keep only the rules, not the Candidates section')
+          .optional()
+          .describe(
+            "Optional text of the project's .prompt-improver/playbook.md. Its \"- \" rules under \"## Rules\" are added to the instructions as project rules to apply where they fit. Leave it out when the project has no playbook."
+          ),
         capabilities: z
           .union([
             z.string().max(MAX_CAPABILITIES_CHARS, `capabilities is over ${MAX_CAPABILITIES_CHARS.toLocaleString('en')} characters: list tool names only`),
@@ -309,10 +316,11 @@ export function createServer(opts: ServerOptions = {}): McpServer {
       annotations: { readOnlyHint: true, idempotentHint: true, destructiveHint: false, openWorldHint: false },
       icons: [ICON]
     },
-    async ({ request, mode, context, target_model, capabilities }, ctx) => {
+    async ({ request, mode, context, target_model, capabilities, playbook }, ctx) => {
       // An explicit argument wins; then the caller's saved default; then ask.
       let chosen: Mode | undefined = mode ?? defaults.default_mode ?? undefined;
       target_model = target_model ?? defaults.target_model ?? undefined;
+      playbook = playbook ?? defaults.playbook ?? undefined;
       if (!chosen) {
         const answer = acceptedContent(ctx.mcpReq.inputResponses, 'mode', ModeAnswer);
         if (answer) {
@@ -332,7 +340,7 @@ export function createServer(opts: ServerOptions = {}): McpServer {
       if (capabilities !== undefined && typeof capabilities !== 'string' && JSON.stringify(capabilities).length > MAX_CAPABILITIES_CHARS) {
         return { content: [{ type: 'text', text: 'Error: capabilities is too long: list tool names only' }], isError: true };
       }
-      const instructions = buildInstructions(request, context, { targetModel: target_model, capabilities });
+      const instructions = buildInstructions(request, context, { targetModel: target_model, capabilities, playbook });
       const handle: Handle = { v: 1, mode: chosen, req: await requestDigest(request), attempt: 0 };
       if (capabilities !== undefined) {
         const absent = absentTools(capabilities);

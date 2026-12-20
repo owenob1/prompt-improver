@@ -45,11 +45,12 @@ TMP_RAW=""
 TMP_OUT=""
 TMP_ERR=""
 TMP_BODY=""
+TMP_VOUT=""
 
 _cleanup() {
   local rc=$?
   rm -f ${TMP_PROMPT:+"$TMP_PROMPT"} ${TMP_CTX:+"$TMP_CTX"} ${TMP_RAW:+"$TMP_RAW"} \
-    ${TMP_OUT:+"$TMP_OUT"} ${TMP_ERR:+"$TMP_ERR"} ${TMP_BODY:+"$TMP_BODY"}
+    ${TMP_OUT:+"$TMP_OUT"} ${TMP_ERR:+"$TMP_ERR"} ${TMP_BODY:+"$TMP_BODY"} ${TMP_VOUT:+"$TMP_VOUT"}
   # Keep the exit-code contract: unexpected failures (126 E2BIG, 127, 141 SIGPIPE,
   # jq errors, …) become 2. Ctrl-C stays 130.
   case "$rc" in
@@ -165,6 +166,9 @@ fi
 
 pi_set_project_dir "$CWD"
 load_settings
+# The assembler and playbook.sh read the project playbook from this path (the --cwd one).
+PLAYBOOK_FILE="$PROJECT_CONFIG_DIR/playbook.md"
+export PROMPT_IMPROVER_PLAYBOOK_FILE="$PLAYBOOK_FILE"
 if [ "$CLI_SKIP_VALIDATE" = true ]; then
   SKIP_VALIDATE=true
 fi
@@ -562,8 +566,16 @@ if [ "$SKIP_VALIDATE" = true ] || [ "$SKIP_VALIDATE" = "true" ]; then
 fi
 
 TMP_BODY=$(mktemp -t prompt-improver-body.XXXXXX)
+TMP_VOUT=$(mktemp -t prompt-improver-vout.XXXXXX)
 printf '%s\n' "$GENERATED" >"$TMP_BODY"
-if bash "$SCRIPT_DIR/validate-prompt.sh" "$TMP_BODY" >&2; then
+_vrc=0
+bash "$SCRIPT_DIR/validate-prompt.sh" "$TMP_BODY" >"$TMP_VOUT" || _vrc=$?
+cat "$TMP_VOUT" >&2
+# The playbook is best effort: a failed learn never changes the run's result.
+if [ "${LEARN_PLAYBOOK:-false}" = "true" ]; then
+  bash "$SCRIPT_DIR/playbook.sh" learn "$TMP_VOUT" >&2 || true
+fi
+if [ "$_vrc" -eq 0 ]; then
   printf '%s\n' "$GENERATED"
   exit 0
 fi
