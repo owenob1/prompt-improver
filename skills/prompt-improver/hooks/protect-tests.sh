@@ -54,6 +54,9 @@ is_test_path "$REL" || exit 0
 ASSERT_RE='(^|[^A-Za-z0-9_])(assert|Assert|ASSERT_|EXPECT_)|XCTAssert|(^|[^A-Za-z0-9_])expect[(.]|(^|[^A-Za-z0-9_])should($|[^A-Za-z0-9_])|t\.(Error|Errorf|Fatal|Fatalf|Fail|FailNow)\('
 SKIP_RE='(^|[^A-Za-z0-9_])(xit|xdescribe|xtest)\(|\.skip\(|(^|[^A-Za-z0-9_])(it|describe|test|context)\.only\(|@pytest\.mark\.skip|@unittest\.skip|(^|[^A-Za-z0-9_])t\.Skip\(|#\[ignore|@Disabled|@Ignore|(^|[^A-Za-z0-9_])test\.todo|(^|[^A-Za-z0-9_])it\.todo'
 
+# Assertions that cannot fail: expect(true).toBe(true), assert True, assert 1 == 1, assertTrue(true).
+TRIVIAL_RE='expect\((true|1)\)\.(toBe|toEqual|toBeTruthy)\((true|1)?\)|(^|[^A-Za-z0-9_])assert[[:space:]]+(True|1)([[:space:]]*$|[[:space:]]*==[[:space:]]*(True|1)[[:space:]]*$)|assert(True|_true)\((true|True|1)\)'
+
 REASON=""
 TRIMMED=""
 
@@ -76,21 +79,22 @@ check_pair() {
     if [ -n "$TRIMMED" ]; then oldset+="$TRIMMED"$'\n'; fi
   done <<<"$old"
 
+  # Changing an assertion (a corrected expected value) is allowed; dropping one is not.
   while IFS= read -r line; do
     trim_into "$line"
     [ -n "$TRIMMED" ] || continue
-    if [[ $TRIMMED =~ $ASSERT_RE ]]; then
-      n_old=$((n_old + 1))
-      if [[ "$newset" != *$'\n'"$TRIMMED"$'\n'* ]]; then
-        REASON="removes assertion: $TRIMMED"
-        return 1
-      fi
-    fi
+    if [[ $TRIMMED =~ $ASSERT_RE ]]; then n_old=$((n_old + 1)); fi
   done <<<"$old"
 
   while IFS= read -r line; do
     trim_into "$line"
+    [ -n "$TRIMMED" ] || continue
     if [[ $TRIMMED =~ $ASSERT_RE ]]; then n_new=$((n_new + 1)); fi
+    # A new assertion that can never fail is a removed assertion in disguise.
+    if [[ $TRIMMED =~ $TRIVIAL_RE ]] && [[ "$oldset" != *$'\n'"$TRIMMED"$'\n'* ]]; then
+      REASON="adds an assertion that always passes: $TRIMMED"
+      return 1
+    fi
   done <<<"$new"
   if [ "$n_new" -lt "$n_old" ]; then
     REASON="drops assertions ($n_old -> $n_new)"

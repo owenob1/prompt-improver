@@ -1087,7 +1087,13 @@ J_SECRET='{"tool_name":"Write","tool_input":{"file_path":"secrets/key.pem","cont
 J_ABS="{\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"$HT/proj/config/prod.yml\",\"old_string\":\"a\",\"new_string\":\"b\"}}"
 
 _hk "$HT/proj" protect-tests.sh "$J_RM"
-if [ "$HK_RC" -eq 2 ] && grep -q 'removes assertion' "$HT/err"; then ok "blocked removal of an assertion (exit 2)"; else bad "removal rc=$HK_RC"; fi
+if [ "$HK_RC" -eq 2 ] && grep -q 'drops assertions (2 -> 1)' "$HT/err"; then ok "blocked removal of an assertion (exit 2)"; else bad "removal rc=$HK_RC"; fi
+J_FIX='{"tool_name":"Edit","tool_input":{"file_path":"tests/math.test.js","old_string":"  expect(add(1, 2)).toBe(4);","new_string":"  expect(add(1, 2)).toBe(3);"}}'
+_hk "$HT/proj" protect-tests.sh "$J_FIX"
+if [ "$HK_RC" -eq 0 ]; then ok "allowed correcting an assertion's expected value"; else bad "assertion fix rc=$HK_RC: $(cat "$HT/err")"; fi
+J_TRIV='{"tool_name":"Edit","tool_input":{"file_path":"tests/math.test.js","old_string":"  expect(add(1, 2)).toBe(3);","new_string":"  expect(true).toBe(true);"}}'
+_hk "$HT/proj" protect-tests.sh "$J_TRIV"
+if [ "$HK_RC" -eq 2 ] && grep -q 'always passes' "$HT/err"; then ok "blocked swapping an assertion for one that always passes"; else bad "trivial rc=$HK_RC"; fi
 _hk "$HT/proj" protect-tests.sh "$J_SKIP"
 if [ "$HK_RC" -eq 2 ] && grep -q 'adds a skip' "$HT/err"; then ok "blocked added it.skip (exit 2)"; else bad "skip rc=$HK_RC"; fi
 _hk "$HT/proj" protect-tests.sh "$J_MULTI"
