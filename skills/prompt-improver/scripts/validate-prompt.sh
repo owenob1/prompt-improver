@@ -303,6 +303,13 @@ if [ "$TASK_COUNT" -gt 3 ]; then
   fi
 fi
 
+# 16. Fan-out to workers needs a return contract
+if _in "$PROMPT" -qiE '(subagent|sub-agent|fan.out|parallel agents|swarm|worker agents)'; then
+  if ! _in "$PROMPT" -qiE '(return.contract|verbatim|file:line|UNVERIFIED|cite.*source|source.*url)'; then
+    warn "fan-out prompt has no return contract — have each worker return claim, source (URL or file:line) and a verbatim quote, and mark unopened sources UNVERIFIED"
+  fi
+fi
+
 # --- Final summary ---
 echo ""
 if [ "$ERRORS" -eq 0 ]; then

@@ -87,6 +87,8 @@ const CASES: Array<[string, string]> = [
   ['latest without research', valid.replace('<approach>', '<approach>\n  Install the latest Node.')],
   ['latest with research', '<research>Look up the current Node version and pin it.</research>\n' + valid.replace('<approach>', '<approach>\n  Install the latest Node.')],
   ['latestness is not latest', valid.replace('<approach>', '<approach>\n  Track latestness of the cache.')],
+  ['fan-out without return contract', `${valid}\nFan out to a subagent per module and collect results.`],
+  ['fan-out with return contract', `${valid}\nFan out to a subagent per module; each returns a verbatim quote and file:line.`],
   ['nested task tags', '<task id="x">\n<task id="y"><verification>v</verification></task>\n</task>\n<check>re-read</check>']
 ];
 
