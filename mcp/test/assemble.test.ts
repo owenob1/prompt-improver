@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, describe, expect, test } from 'vitest';
-import { assembleGenerationPrompt, buildInstructions } from '../src/assemble.js';
+import { assembleGenerationPrompt, buildInstructions, playbookBlock, playbookRules } from '../src/assemble.js';
 import { PACK } from '../src/generated/pack.js';
 
 const SKILL = resolve(__dirname, '../../skills/prompt-improver');
@@ -60,6 +60,66 @@ describe('assemble-generation-prompt.sh parity', () => {
   });
 });
 
+// The playbook is read from a file the bash assembler reaches through PROMPT_IMPROVER_PLAYBOOK_FILE.
+// HOME is the scratch dir, so no user-level playbook is picked up.
+let playbookCount = 0;
+function runBashPlaybook(request: string, playbook: string, context?: string): string {
+  const file = join(scratch, `playbook-${playbookCount++}.md`);
+  writeFileSync(file, playbook);
+  return runBash(request, context, { PROMPT_IMPROVER_PLAYBOOK_FILE: file });
+}
+
+const RULES_AND_CANDIDATES = '# Playbook\n\n## Rules\n\n- Run bash -n on every script.\n- Keep printf, not echo.\n\n## Candidates\n\n- Avoid: emphasis saturation above 20%\n';
+const OVER_40_BULLETS = '## Rules\n' + Array.from({ length: 45 }, (_, i) => `- Rule number ${i + 1}\n`).join('');
+const OVER_6000_BYTES = '## Rules\n' + Array.from({ length: 30 }, (_, i) => `- ${String(i).padStart(3, '0')} ${'x'.repeat(196)}\n`).join('');
+
+const PLAYBOOK_CASES: Array<[string, string]> = [
+  ['rules and candidates', RULES_AND_CANDIDATES],
+  ['bullets before any heading', '- Only rule before a heading\n## Notes\n- not a rule\n'],
+  ['only candidates', '## Candidates\n- Avoid: something\n'],
+  ['empty bullets and CRLF', '## Rules\r\n-   \r\n- Spaced rule   \r\n'],
+  ['no trailing newline', '## Rules\n- Last rule without newline'],
+  ['multibyte rules', '## Rules\n- Prefer café and 日本語 names in comments\n'],
+  ['tag characters', '## Rules\n- Hidden\u{E0041}\u{E0049} rule\n'],
+  ['over 40 bullets', OVER_40_BULLETS],
+  ['over 6000 bytes', OVER_6000_BYTES]
+];
+
+describe('playbook block parity', () => {
+  test.each(PLAYBOOK_CASES)('%s', (_name, playbook) => {
+    expect(assembleGenerationPrompt('add caching', undefined, { playbook })).toBe(runBashPlaybook('add caching', playbook));
+  });
+  test('with context and target model', () => {
+    const playbook = '## Rules\n- Use the project logger.\n';
+    const context = 'Stack: node\n';
+    const want = runBashPlaybook('add caching', playbook, context);
+    expect(assembleGenerationPrompt('add caching', context, { playbook, targetModel: 'gpt-6-sol' })).toBe(
+      runBash('add caching', context, { PROMPT_IMPROVER_TARGET_MODEL: 'gpt-6-sol', PROMPT_IMPROVER_PLAYBOOK_FILE: join(scratch, `playbook-${playbookCount - 1}.md`) })
+    );
+    expect(assembleGenerationPrompt('add caching', context, { playbook })).toBe(want);
+  });
+  test('the playbook block sits before the raw request and lists rules only', () => {
+    const text = assembleGenerationPrompt('add caching', undefined, { playbook: RULES_AND_CANDIDATES });
+    expect(text).toContain('=== PROJECT PLAYBOOK (rules learned from earlier runs) ===\n');
+    expect(text).toContain('- Run bash -n on every script.\n');
+    expect(text).not.toContain('Avoid: emphasis saturation');
+    expect(text.indexOf('=== END PROJECT PLAYBOOK ===')).toBeLessThan(text.indexOf('=== RAW USER REQUEST'));
+  });
+  test('an empty playbook adds nothing', () => {
+    expect(assembleGenerationPrompt('add caching', undefined, { playbook: '' })).toBe(assembleGenerationPrompt('add caching'));
+    expect(playbookBlock('## Candidates\n- Avoid: x\n')).toBe('');
+  });
+  test('the cap keeps 40 bullets and 6000 bytes and says how many were left out', () => {
+    expect(playbookRules(OVER_40_BULLETS).length).toBe(45);
+    const block = playbookBlock(OVER_40_BULLETS);
+    expect(block.match(/^- /gm)?.length).toBe(40);
+    expect(block).toContain('(5 more rules omitted');
+    const bytes = playbookBlock(OVER_6000_BYTES);
+    expect(bytes.match(/^- /gm)?.length).toBe(29);
+    expect(bytes).toContain('(1 more rules omitted');
+  });
+});
+
 describe('buildInstructions', () => {
   test('includes every reference file verbatim', () => {
     const text = buildInstructions('add a flag');
@@ -83,5 +143,12 @@ describe('buildInstructions', () => {
   });
   test('with context, matches the bash assembler exactly', () => {
     expect(buildInstructions('add caching', 'Stack: go')).toBe(runBash('add caching', 'Stack: go'));
+  });
+  test('adds the playbook block when a playbook is passed, in both branches', () => {
+    const playbook = '## Rules\n- Keep the CLI output stable.\n';
+    expect(buildInstructions('add a flag', undefined, { playbook })).toContain('- Keep the CLI output stable.\n');
+    expect(buildInstructions('add a flag', 'Stack: go', { playbook })).toBe(
+      runBashPlaybook('add a flag', playbook, 'Stack: go')
+    );
   });
 });

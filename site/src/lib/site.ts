@@ -10,9 +10,9 @@ export const META = {
 
 export const HERO = {
   title: 'prompt-improver',
-  lead: 'Turns a rough coding request into a precise, checkable spec before any work starts.',
-  detail: 'A remote MCP server. It never calls a model: the agent you already use writes the spec, and the server supplies the rules and checks the result.',
-  meta: ['MCP 2026-07-28', 'Stateless', 'No sign-in']
+  lead: 'Turn a rough coding request into a precise, checkable spec before your agent writes a line.',
+  detail: 'Vague asks get vague work. prompt-improver rewrites the request as a spec with scope, done criteria, verification steps and the questions worth asking first, then checks it. Your agent does the work against that spec.',
+  meta: ['Remote MCP server', 'Agent Skill for coding CLIs', 'Free, sign-in optional']
 };
 
 export const SETUP = {
@@ -27,9 +27,51 @@ export const SETUP = {
   chatSteps: [
     'In Claude, ChatGPT or Grok, open the connector settings and add a custom (remote) MCP server.',
     'Paste the endpoint URL.',
-    'Leave authentication off. The server keeps no data and calls no paid APIs.'
+    'Leave authentication off, or choose OAuth to sign in with your passkey and use your saved defaults.'
   ]
 };
+
+export const TRY_EXAMPLES = [
+  'add form validation to the signup page',
+  'the dashboard is slow, fix it',
+  'add dark mode and remember the choice'
+];
+
+// One real transformation, shortened: the full one is the first example in the skill's examples/before-after.md.
+export const BEFORE_AFTER = {
+  before: 'add form validation to the signup page',
+  after: `<done>
+  Empty, invalid and short fields show inline errors.
+  npm test and npx tsc --noEmit exit 0.
+</done>
+
+<task id="1" name="signup-validation">
+  <requirements>
+    - Email: required, valid format, max 255 characters
+    - Password: min 8 characters, a number and a letter
+    - Validate on blur; show every error on submit
+    - One Zod schema shared by client and server
+  </requirements>
+  <verification>
+    - Run npm test -- --testPathPattern=signup
+    - Submit empty: all three errors appear
+  </verification>
+</task>
+
+<escape>
+  If the form cannot show inline errors, say so once
+  and continue. Do not switch to toasts.
+</escape>`
+};
+
+export const FEATURES = [
+  { title: 'Checked, not just rewritten', body: 'Every spec is validated: a task, verification per task, a final check that re-reads the changed files. Weak specs go back for a fix.' },
+  { title: 'Asks before guessing', body: 'Gaps are listed as confirmed, default or ask. Two or more open questions and your agent asks you first.' },
+  { title: 'Works with your agent', body: 'Claude Code, Claude, Cursor, Codex, Gemini and any MCP client. The server calls no model: your agent writes the spec.' },
+  { title: 'Your defaults, your rules', body: 'Sign in with a passkey to save a default mode, target model and a playbook of project rules applied to every spec.' },
+  { title: 'Tokens like any API', body: 'Create named API tokens for CI and headless clients, see usage per day, revoke any time. OAuth sign-in for clients that support it.' },
+  { title: 'Also a local skill', body: 'The same rules ship as an Agent Skill that runs your own CLI headlessly, with cost per run, presets and test-protection hooks.' }
+];
 
 export const STEPS = [
   { title: 'improve_prompt', body: 'Send the request as written. You get the rules a spec must follow, and a handle.' },

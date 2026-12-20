@@ -14,7 +14,7 @@ set -euo pipefail
 _PI_SETTINGS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _PI_ROOT_DIR="$(cd "$_PI_SETTINGS_DIR/../.." && pwd)"
 
-CONFIG_DIR="${PROMPT_IMPROVER_CONFIG_DIR:-$HOME/.config/prompt-improver}"
+CONFIG_DIR="${PROMPT_IMPROVER_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/prompt-improver}"
 PROJECT_CONFIG_DIR="${PROMPT_IMPROVER_PROJECT_CONFIG_DIR:-.prompt-improver}"
 
 RUNTIME_DEFAULTS="$_PI_ROOT_DIR/config/runtime-defaults.json"
@@ -171,6 +171,51 @@ _PI_BUILTIN_SUPPORTED_BACKENDS="claude grok gemini codex agy copilot cursor open
 _PI_BUILTIN_PREFERRED_BACKENDS="claude codex grok gemini agy copilot cursor opencode cline qwen droid amp kiro"
 _PI_BUILTIN_OUTPUT_INSTRUCTIONS="Output ONLY the final improved XML prompt. No explanation, no code fences, no commentary, no execution of the request."
 
+# USD per 1M tokens "<input> <output>" for one model id. Mirrors model_pricing in
+# config/runtime-defaults.json (same numbers, same sources); used when jq is absent.
+_builtin_model_price() {
+  case "$1" in
+    opus|claude-opus-5-5) echo "4 20" ;;
+    claude-opus-5|claude-opus-4-8|claude-opus-4-7|claude-opus-4-6) echo "5 25" ;;
+    sonnet|claude-sonnet-5|claude-sonnet-5-5) echo "2 10" ;;
+    claude-sonnet-4-6) echo "3 15" ;;
+    haiku|claude-haiku-5-5) echo "0.10 0.50" ;;
+    claude-haiku-4-5|claude-haiku-4-5-20251001) echo "1 5" ;;
+    fable|claude-fable-5-2|claude-mythos-5-2) echo "8 40" ;;
+    claude-fable-5-1|claude-fable-5|claude-mythos-5-1|claude-mythos-5) echo "10 50" ;;
+    gpt-6-sol) echo "2 10" ;;
+    gpt-6-astra) echo "10 50" ;;
+    gpt-6-luna) echo "0.10 0.50" ;;
+    gpt-5.6-sol) echo "5 30" ;;
+    gpt-5.6-terra) echo "2 12" ;;
+    gpt-5.6-luna) echo "0.20 1.20" ;;
+    gpt-5.5) echo "5 30" ;;
+    gpt-5.3-codex) echo "1.75 14" ;;
+    grok-4.7|grok-4.6|grok-4.5) echo "2 6" ;;
+    grok-4.3) echo "1.25 2.5" ;;
+    gemini-3.8-flash|gemini-3.6-flash) echo "0.75 3.75" ;;
+    gemini-3.5-flash-lite) echo "0.30 2.50" ;;
+    gemini-3.1-flash-lite) echo "0.25 1.50" ;;
+    gemini-3.1-pro-preview) echo "2 12" ;;
+    *) return 0 ;;
+  esac
+}
+
+# Print "<input> <output>" USD per 1M tokens for a model id, or nothing when unpriced.
+# jq table when available (merged settings layers), bash fallback otherwise.
+pi_model_price() {
+  local model="${1:-}" merged
+  [ -n "$model" ] || return 0
+  if _pi_have_jq; then
+    merged=$(_pi_merged_object_json "model_pricing")
+    jq -r --arg m "$model" \
+      'if (.[$m] | type) == "object" then "\(.[$m].input) \(.[$m].output)" else empty end' \
+      <<<"$merged" 2>/dev/null || true
+    return 0
+  fi
+  _builtin_model_price "$model"
+}
+
 # Strip a leading model:/model= token (any case).
 _pi_strip_model_prefix() {
   local raw="$1"
@@ -286,6 +331,9 @@ load_settings() {
   SKIP_VALIDATE=$(get_setting "skip_validate" "false")
   BACKEND_INVOCATION=$(get_setting "backend_invocation" "scripts")
   TARGET_MODEL=$(get_setting "target_model" "")
+  # Off by default. "false" is a real value here (get_setting does not use jq's // operator).
+  LEARN_PLAYBOOK=$(get_setting "learn_playbook" "false")
+  REPORT_COST=$(get_setting "report_cost" "true")
 
   local _backend_timeout="" _grok_timeout="" _grok_turns=""
 
@@ -300,6 +348,7 @@ load_settings() {
     GEN_INCLUDE_CHAINING=$(jq -r 'if .include_chaining == null then true else .include_chaining end' <<<"$_gen")
     GEN_INCLUDE_EXAMPLES=$(jq -r 'if .include_examples == null then true else .include_examples end' <<<"$_gen")
     GEN_INCLUDE_SYSTEM=$(jq -r 'if .include_system_prompt == null then true else .include_system_prompt end' <<<"$_gen")
+    GEN_INCLUDE_PLAYBOOK=$(jq -r 'if .include_playbook == null then true else .include_playbook end' <<<"$_gen")
     GEN_SYSTEM_PATH=$(jq -r 'if .system_prompt_path == null then "assets/generation-agent-prompt.md" else .system_prompt_path end' <<<"$_gen")
     GEN_XML_PATH=$(jq -r 'if .xml_template_path == null then "references/xml-template.md" else .xml_template_path end' <<<"$_gen")
     GEN_PRINCIPLES_PATH=$(jq -r 'if .principles_path == null then "references/prompting-principles.md" else .principles_path end' <<<"$_gen")
@@ -319,6 +368,7 @@ load_settings() {
     GEN_INCLUDE_CHAINING="true"
     GEN_INCLUDE_EXAMPLES="true"
     GEN_INCLUDE_SYSTEM="true"
+    GEN_INCLUDE_PLAYBOOK="true"
     GEN_SYSTEM_PATH="assets/generation-agent-prompt.md"
     GEN_XML_PATH="references/xml-template.md"
     GEN_PRINCIPLES_PATH="references/prompting-principles.md"
@@ -347,6 +397,8 @@ load_settings() {
   BACKEND_INVOCATION="${PROMPT_IMPROVER_BACKEND_INVOCATION:-$BACKEND_INVOCATION}"
   CONTEXT_MODE="${PROMPT_IMPROVER_CONTEXT_MODE:-$CONTEXT_MODE}"
   TARGET_MODEL="${PROMPT_IMPROVER_TARGET_MODEL:-$TARGET_MODEL}"
+  LEARN_PLAYBOOK="${PROMPT_IMPROVER_LEARN_PLAYBOOK:-$LEARN_PLAYBOOK}"
+  REPORT_COST="${PROMPT_IMPROVER_REPORT_COST:-$REPORT_COST}"
 
   if [ "$MODEL" = "null" ]; then MODEL=""; fi
   if [ "$TARGET_MODEL" = "null" ]; then TARGET_MODEL=""; fi
@@ -356,7 +408,7 @@ load_settings() {
 
   export PROMPT_IMPROVER_MAX_TOKENS="$MAX_TOKENS"
   export CONTEXT_MODE GEN_INCLUDE_XML GEN_INCLUDE_PRINCIPLES GEN_INCLUDE_CHAINING \
-    GEN_INCLUDE_EXAMPLES GEN_INCLUDE_SYSTEM GEN_SYSTEM_PATH GEN_XML_PATH \
+    GEN_INCLUDE_EXAMPLES GEN_INCLUDE_SYSTEM GEN_INCLUDE_PLAYBOOK GEN_SYSTEM_PATH GEN_XML_PATH \
     GEN_PRINCIPLES_PATH GEN_CHAINING_PATH GEN_EXAMPLES_PATH GEN_OUTPUT_INSTRUCTIONS \
     GEN_REQUIRE_XML GEN_FORBID_AGENT_SEARCH GEN_EXTRA_REFS
 

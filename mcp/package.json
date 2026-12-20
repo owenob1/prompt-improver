@@ -1,6 +1,6 @@
 {
   "name": "prompt-improver-mcp",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "private": true,
   "description": "Hosted MCP server for prompt-improver: hands the calling agent the generation instructions, then validates the XML spec it writes.",
   "type": "module",
@@ -12,7 +12,9 @@
     "deploy": "wrangler deploy"
   },
   "dependencies": {
+    "@cloudflare/workers-oauth-provider": "^1.5.0",
     "@modelcontextprotocol/server": "2.4.0",
+    "@simplewebauthn/server": "^14.2.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {

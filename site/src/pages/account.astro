@@ -1,0 +1,18 @@
+---
+// Account page: passkey sign-in and API tokens. The island does everything; the page only frames it.
+// Base keeps this page out of search engines, like the rest of the site.
+import Base from '@/layouts/Base.astro';
+import { Account } from '@/components/Account';
+---
+
+<Base title="Account · prompt-improver MCP" description="Sign in with a passkey to create API tokens for prompt-improver.">
+  <main
+    class="mx-auto flex max-w-content flex-col gap-section px-gutter py-page sm:px-gutter-wide sm:py-page-wide"
+  >
+    <Account client:load />
+
+    <footer class="flex flex-col gap-stack-tight border-t pt-stack text-small text-muted-foreground">
+      <a class="wrap-anywhere underline underline-offset-4 hover:text-foreground" href="/">prompt-improver MCP</a>
+    </footer>
+  </main>
+</Base>

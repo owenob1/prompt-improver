@@ -4,7 +4,7 @@
   "name": "prompt-improver-mcp",
   "main": "src/worker.ts",
   "compatibility_date": "2026-09-01",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   // Packs the skill text, then builds the static info page (site/ must have its dependencies installed).
   "build": { "command": "node scripts/pack.mjs && npm --prefix ../site run build" },
   // The info page. run_worker_first sends every request through the worker, which adds X-Robots-Tag,
@@ -15,6 +15,32 @@
   "routes": [{ "pattern": "prompt-improver.oweninnes.com", "custom_domain": true }],
   // The custom domain is the only URL.
   "workers_dev": false,
-  "preview_urls": false
-  // Optional secret: `wrangler secret put AUTH_TOKEN` to require a bearer token on /mcp.
+  "preview_urls": false,
+  // Accounts: passkey sign-in, API tokens, saved defaults and usage. Apply new migrations with
+  // `npx wrangler d1 migrations apply prompt-improver-accounts --remote` before the deploy that needs them.
+  "d1_databases": [
+    { "binding": "DB", "database_name": "prompt-improver-accounts", "database_id": "8d1e3dc5-6d18-4f95-b8cc-d89d33004a11", "migrations_dir": "migrations" }
+  ],
+  // OAuth grants, clients and tokens for MCP clients that sign in (workers-oauth-provider).
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "aab264c81eee4a3cb99475ceaf2fed46" }],
+  // Per-minute limits on /mcp: by IP for anonymous calls, by account for signed-in ones.
+  "ratelimits": [
+    { "name": "ANON_RATE_LIMIT", "namespace_id": "7101", "simple": { "limit": 60, "period": 60 } },
+    { "name": "USER_RATE_LIMIT", "namespace_id": "7102", "simple": { "limit": 300, "period": 60 } },
+    { "name": "TRY_RATE_LIMIT", "namespace_id": "7103", "simple": { "limit": 5, "period": 60 } }
+  ],
+  // Workers AI, through AI Gateway: the homepage "try it" box (/api/try) writes a spec with TRY_MODEL.
+  // TRY_DAILY_CAP bounds the spend per UTC day; "0" switches try off.
+  "ai": { "binding": "AI" },
+  // optional: /mcp works without a token, and a token or OAuth sign-in adds saved defaults and usage.
+  // required: every /mcp call needs a token or OAuth sign-in. STATE_KEY (secret) is required for accounts.
+  "vars": {
+    "AUTH_MODE": "optional",
+    "TRY_MODEL": "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
+    "TRY_DAILY_CAP": "500",
+    // web_search tool for signed-in callers (AI Gateway Web Search, Ceramic by default, about $0.25 per 1,000).
+    "WEB_SEARCH": "on",
+    "SEARCH_DAILY_CAP": "100"
+  }
+  // Optional secret: `wrangler secret put AUTH_TOKEN` for one shared static bearer token on /mcp.
 }

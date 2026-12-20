@@ -1,0 +1,6 @@
+{
+  "//": "Cheaper, faster generation: no research blocks, no thinking blocks, smaller output cap.",
+  "enable_research": false,
+  "enable_thinking": false,
+  "max_tokens": 6000
+}

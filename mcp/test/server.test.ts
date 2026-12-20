@@ -64,7 +64,7 @@ describe('discovery', () => {
 
   test('tools/list is ordered, typed and cacheable', async () => {
     const { result } = await rpc('tools/list');
-    expect(result.tools.map((t: Json) => t.name)).toEqual(['improve_prompt', 'validate_prompt']);
+    expect(result.tools.map((t: Json) => t.name)).toEqual(['improve_prompt', 'validate_prompt', 'web_search']);
     for (const t of result.tools) {
       if (t.name === 'validate_prompt') expect(t.outputSchema).toBeDefined();
       expect(t.annotations.readOnlyHint).toBe(true);
@@ -223,7 +223,7 @@ describe('http surface', () => {
     );
     expect(wrong.status).toBe(401);
     const ok = await rpc('tools/list', {}, { env, auth: 'Bearer s3cret' });
-    expect(ok.result.tools.length).toBe(2);
+    expect(ok.result.tools.length).toBe(3);
   });
 
   test('a 2025-era client is served statelessly', async () => {
@@ -394,7 +394,7 @@ describe('transports and protocol versions', () => {
     );
     expect(init.result.protocolVersion).toBe(version);
     const tools = await legacy('tools/list', {}, version, 2);
-    expect(tools.result.tools.map((t: Json) => t.name)).toEqual(['improve_prompt', 'validate_prompt']);
+    expect(tools.result.tools.map((t: Json) => t.name)).toEqual(['improve_prompt', 'validate_prompt', 'web_search']);
     const improved = await legacy('tools/call', { name: 'improve_prompt', arguments: { request: 'add a flag', mode: 'execute' } }, version, 3);
     expect(imp(improved.result).mode).toBe('execute');
     const validated = await legacy(
@@ -617,6 +617,20 @@ describe('grounding inputs (2.1.0)', () => {
     expect(validated.result.structuredContent.warnings).toContain(
       'the spec names serena, which your capability list does not include — use a listed tool or write a manual verification step'
     );
+  });
+
+  test('playbook rules are added as a PROJECT PLAYBOOK block, candidates are not', async () => {
+    const playbook = '## Rules\n- Keep the export format stable.\n\n## Candidates\n- Avoid: unproven idea\n';
+    const { result } = await call('improve_prompt', { request: 'rename the export helper', mode: 'plan', playbook });
+    const { instructions } = imp(result);
+    expect(instructions).toContain('=== PROJECT PLAYBOOK (rules learned from earlier runs) ===');
+    expect(instructions).toContain('- Keep the export format stable.\n');
+    expect(instructions).not.toContain('unproven idea');
+  });
+
+  test('a playbook over 6000 characters is rejected', async () => {
+    const res = await call('improve_prompt', { request: 'x', mode: 'plan', playbook: 'x'.repeat(6001) });
+    expect(JSON.stringify(res)).toMatch(/playbook is over 6,000 characters/);
   });
 
   test('an unsafe target_model is rejected', async () => {

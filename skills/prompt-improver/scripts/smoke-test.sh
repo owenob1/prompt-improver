@@ -1056,6 +1056,448 @@ _out=$(PROMPT_IMPROVER_TARGET_MODEL='opus;rm' bash scripts/assemble-generation-p
 bash scripts/gather-context.sh . >"$T/ctx25.out" 2>&1 || true
 grep -q '^--- TOOLS ON PATH ---' "$T/ctx25.out" && ok "gather-context lists tools on PATH" || bad "tools probe missing"
 
+echo ""
+echo "[26] config command"
+_cfg_t="$T/cfg"
+mkdir -p "$_cfg_t/home" "$_cfg_t/xdg" "$_cfg_t/proj" "$_cfg_t/nojq"
+_cfg_user="$_cfg_t/xdg/prompt-improver/settings.json"
+_cfg_proj="$_cfg_t/proj/.prompt-improver/settings.json"
+_cfg_sh="$ROOT_DIR/scripts/config.sh"
+# Run from the temp project dir with an isolated HOME and XDG_CONFIG_HOME.
+_cfgx() {
+  (cd "$_cfg_t/proj" && env -i HOME="$_cfg_t/home" XDG_CONFIG_HOME="$_cfg_t/xdg" PATH="$PATH" "$@")
+}
+# PATH with every system binary except jq (same approach as group [24]).
+for _d in /usr/bin /bin; do
+  for _f in "$_d"/*; do
+    _n=$(basename "$_f")
+    [ "$_n" = "jq" ] && continue
+    [ -e "$_cfg_t/nojq/$_n" ] || ln -s "$_f" "$_cfg_t/nojq/$_n" 2>/dev/null || true
+  done
+done
+set +e
+_out=$(_cfgx bash "$_cfg_sh" path 2>&1); _rc=$?
+if [ "$_rc" -eq 0 ] && [[ "$_out" == *"$ROOT_DIR/config/runtime-defaults.json"* ]] \
+  && [[ "$_out" == *"$ROOT_DIR/config/settings.default.json"* ]] \
+  && [[ "$_out" == *"$_cfg_user"* ]] && [[ "$_out" == *"$_cfg_proj"* ]] && [[ "$_out" == *"missing"* ]]; then
+  ok "path lists four layers; XDG_CONFIG_HOME used for user layer"
+else
+  bad "path rc=$_rc: $_out"
+fi
+_cfgx bash "$_cfg_sh" set --user enable_research false >/dev/null 2>&1; _rc=$?
+_v=$(_cfgx bash "$_cfg_sh" get enable_research 2>/dev/null)
+if [ "$_rc" -eq 0 ] && [ "$_v" = "false" ] && [ "$(jq -r '.enable_research' "$_cfg_user" 2>/dev/null)" = "false" ]; then
+  ok "set --user / get round trip for a boolean"
+else
+  bad "boolean round trip rc=$_rc get=$_v"
+fi
+_v=$(_cfgx bash -c 'source "$1/lib/settings.sh"; load_settings; printf "%s\n" "$ENABLE_RESEARCH"' _ "$ROOT_DIR/scripts" 2>/dev/null)
+[ "$_v" = "false" ] && ok "runtime reads the file config.sh wrote (same XDG path)" || bad "runtime ENABLE_RESEARCH=$_v"
+_cfgx bash "$_cfg_sh" set max_tokens 6000 >/dev/null 2>&1; _rc=$?
+_v=$(_cfgx bash "$_cfg_sh" get max_tokens 2>/dev/null)
+if [ "$_rc" -eq 0 ] && [ "$_v" = "6000" ] && [ "$(jq -r '.max_tokens' "$_cfg_proj" 2>/dev/null)" = "6000" ]; then
+  ok "set/get round trip for a number (default layer is project, cwd-relative)"
+else
+  bad "number round trip rc=$_rc get=$_v"
+fi
+_cfgx bash "$_cfg_sh" set backend gemini >/dev/null 2>&1; _rc=$?
+_v=$(_cfgx bash "$_cfg_sh" get backend 2>/dev/null)
+[ "$_rc" -eq 0 ] && [ "$_v" = "gemini" ] && ok "set/get round trip for a string" || bad "string round trip rc=$_rc get=$_v"
+_cfgx bash "$_cfg_sh" set preferred_backends '["claude","codex"]' >/dev/null 2>&1; _rc=$?
+_v=$(_cfgx bash "$_cfg_sh" get preferred_backends 2>/dev/null)
+[ "$_rc" -eq 0 ] && [ "$_v" = '["claude","codex"]' ] && ok "set/get round trip for an array" || bad "array round trip rc=$_rc get=$_v"
+_cfgx bash "$_cfg_sh" set nope 1 >/dev/null 2>&1; _rc=$?
+[ "$_rc" -eq 1 ] && ok "unknown key rejected (exit 1)" || bad "unknown key rc=$_rc"
+_cfgx bash "$_cfg_sh" set //backend gemini >/dev/null 2>&1; _rc=$?
+[ "$_rc" -eq 1 ] && ok "// comment key rejected (exit 1)" || bad "// key rc=$_rc"
+_cfgx bash "$_cfg_sh" set backend bogus >/dev/null 2>&1; _rc=$?
+[ "$_rc" -eq 1 ] && ok "unknown backend rejected (exit 1)" || bad "unknown backend rc=$_rc"
+_cfgx bash "$_cfg_sh" set model 'opus;rm -rf x' >/dev/null 2>&1; _rc=$?
+_v=$(_cfgx bash "$_cfg_sh" get model 2>/dev/null)
+if [ "$_rc" -eq 1 ] && [ -z "$_v" ] && ! grep -q 'opus;rm' "$_cfg_proj"; then
+  ok "unsafe model rejected (exit 1) and not written"
+else
+  bad "unsafe model rc=$_rc get=$_v"
+fi
+_cfgx bash "$_cfg_sh" set target_model 'gpt-6-sol' >/dev/null 2>&1; _rc=$?
+[ "$_rc" -eq 0 ] && ok "safe model id accepted" || bad "safe model rc=$_rc"
+_cfgx bash "$_cfg_sh" set skip_validate true >/dev/null 2>&1
+_cfgx bash "$_cfg_sh" preset apply ci >/dev/null 2>&1; _rc=$?
+_mt=$(_cfgx bash "$_cfg_sh" get max_tokens 2>/dev/null)
+_fs=$(_cfgx bash "$_cfg_sh" get fallback_strategy 2>/dev/null)
+_sv=$(_cfgx bash "$_cfg_sh" get skip_validate 2>/dev/null)
+if [ "$_rc" -eq 0 ] && [ "$_mt" = "6000" ] && [ "$_fs" = "error" ] && [ "$_sv" = "false" ] \
+  && [ "$(jq -r '.backend' "$_cfg_proj")" = "gemini" ] && ! jq -e 'has("//")' "$_cfg_proj" >/dev/null 2>&1; then
+  ok "preset apply merges ci and keeps other keys (no // keys written)"
+else
+  bad "preset apply rc=$_rc max_tokens=$_mt fallback=$_fs skip=$_sv"
+fi
+_out=$(_cfgx bash "$_cfg_sh" preset list 2>&1)
+[[ "$_out" == *"fast"* && "$_out" == *"thorough"* && "$_out" == *"offline"* && "$_out" == *"ci"* ]] \
+  && ok "preset list shows the four shipped presets" || bad "preset list: $_out"
+_cfgx bash "$_cfg_sh" unset max_tokens >/dev/null 2>&1; _rc=$?
+_v=$(_cfgx bash "$_cfg_sh" get max_tokens 2>/dev/null)
+if [ "$_rc" -eq 0 ] && [ "$_v" = "12000" ] && ! jq -e 'has("max_tokens")' "$_cfg_proj" >/dev/null 2>&1; then
+  ok "unset removes the key from the layer (falls back to default)"
+else
+  bad "unset rc=$_rc get=$_v"
+fi
+_out=$(_cfgx env PROMPT_IMPROVER_BACKEND=codex bash "$_cfg_sh" list 2>&1)
+_line=$(grep '^backend ' <<<"$_out")
+[[ "$_line" == *"codex"* && "$_line" == *"env PROMPT_IMPROVER_BACKEND"* ]] \
+  && ok "list shows env override and its source" || bad "env override line: $_line"
+_v=$(_cfgx env PROMPT_IMPROVER_BACKEND=codex bash "$_cfg_sh" get backend 2>/dev/null)
+[ "$_v" = "codex" ] && ok "get honours env override" || bad "get env override: $_v"
+_out=$(_cfgx bash "$_cfg_sh" list 2>&1)
+[[ "$_out" == *"preferred_backends"*"project"* ]] && ok "list names the project layer as source" || bad "list source missing"
+_cfgx bash "$_cfg_sh" >/dev/null 2>&1; _rc=$?
+[ "$_rc" -eq 1 ] && ok "no arguments is bad usage (exit 1)" || bad "no-arg rc=$_rc"
+_cfgx bash "$_cfg_sh" help >/dev/null 2>&1; _rc=$?
+[ "$_rc" -eq 0 ] && ok "help exits 0" || bad "help rc=$_rc"
+_cfgx bash "$_cfg_sh" get >/dev/null 2>&1; _rc=$?
+[ "$_rc" -eq 1 ] && ok "get without a key is bad usage (exit 1)" || bad "get no key rc=$_rc"
+_out=$(_cfgx env PATH="$_cfg_t/nojq" bash "$_cfg_sh" set enable_research true 2>&1); _rc=$?
+if [ "$_rc" -eq 1 ] && [[ "$_out" == *"needs jq"* && "$_out" == *"$_cfg_proj"* ]]; then
+  ok "no-jq set exits 1 and names the file to edit by hand"
+else
+  bad "no-jq set rc=$_rc: $_out"
+fi
+_out=$(_cfgx env PATH="$_cfg_t/nojq" bash "$_cfg_sh" list 2>&1); _rc=$?
+[ "$_rc" -eq 0 ] && ok "no-jq list still works" || bad "no-jq list rc=$_rc: $_out"
+set -e
+echo "[27] hook pack"
+HK="$ROOT_DIR/hooks"
+HT="$T/hook27"
+mkdir -p "$HT/proj/tests" "$HT/proj/src" "$HT/proj/config" "$HT/proj/.prompt-improver" "$HT/optin/tests" "$HT/optin/.prompt-improver"
+printf '%s\n' "expect(add(1, 2)).toBe(3);" "expect(sub(3, 1)).toBe(2);" >"$HT/proj/tests/math.test.js"
+printf '%s\n' "expect(x).toBe(1);" "expect(x).toBe(1);" >"$HT/proj/tests/dup.test.js"
+cp "$HT/proj/tests/math.test.js" "$HT/optin/tests/math.test.js"
+touch "$HT/optin/.prompt-improver/allow-test-edits"
+for _h in protect-tests.sh protect-paths.sh; do
+  if [ -x "$HK/$_h" ] && bash -n "$HK/$_h"; then ok "hook $_h is executable and parses"; else bad "hook $_h missing, not executable or syntax error"; fi
+done
+
+# _hk DIR HOOK JSON [ENV=VAL...]: run one hook from DIR (its cwd); sets HK_RC, $HT/err.
+_hk() {
+  local dir=$1 name=$2 json=$3
+  shift 3
+  HK_RC=0
+  (cd "$dir" && env "$@" bash "$HK/$name" <<<"$json" >"$HT/out" 2>"$HT/err") || HK_RC=$?
+}
+J_RM='{"tool_name":"Edit","tool_input":{"file_path":"tests/math.test.js","old_string":"  expect(add(1, 2)).toBe(3);\n  expect(sub(3, 1)).toBe(2);","new_string":"  expect(add(1, 2)).toBe(3);"}}'
+J_SKIP='{"tool_name":"Edit","tool_input":{"file_path":"tests/math.test.js","old_string":"  it(\"adds\", () => {","new_string":"  it.skip(\"adds\", () => {"}}'
+J_NEWTEST='{"tool_name":"Write","tool_input":{"file_path":"tests/new.test.js","content":"test(\"adds\", () => {\n  expect(add(1, 2)).toBe(3);\n});\n"}}'
+J_SRC='{"tool_name":"Edit","tool_input":{"file_path":"src/app.js","old_string":"return a - b;","new_string":"return a + b;"}}'
+J_DROP='{"tool_name":"Write","tool_input":{"file_path":"tests/dup.test.js","content":"expect(x).toBe(1);\n"}}'
+J_MULTI='{"tool_name":"MultiEdit","tool_input":{"file_path":"tests/math.test.js","edits":[{"old_string":"a","new_string":"b"},{"old_string":"  expect(sub(3, 1)).toBe(2);","new_string":""}]}}'
+J_CFG='{"tool_name":"Edit","tool_input":{"file_path":"config/prod.yml","old_string":"a","new_string":"b"}}'
+J_SECRET='{"tool_name":"Write","tool_input":{"file_path":"secrets/key.pem","content":"x"}}'
+J_ABS="{\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"$HT/proj/config/prod.yml\",\"old_string\":\"a\",\"new_string\":\"b\"}}"
+
+_hk "$HT/proj" protect-tests.sh "$J_RM"
+if [ "$HK_RC" -eq 2 ] && grep -q 'drops assertions (2 -> 1)' "$HT/err"; then ok "blocked removal of an assertion (exit 2)"; else bad "removal rc=$HK_RC"; fi
+J_FIX='{"tool_name":"Edit","tool_input":{"file_path":"tests/math.test.js","old_string":"  expect(add(1, 2)).toBe(4);","new_string":"  expect(add(1, 2)).toBe(3);"}}'
+_hk "$HT/proj" protect-tests.sh "$J_FIX"
+if [ "$HK_RC" -eq 0 ]; then ok "allowed correcting an assertion's expected value"; else bad "assertion fix rc=$HK_RC: $(cat "$HT/err")"; fi
+J_TRIV='{"tool_name":"Edit","tool_input":{"file_path":"tests/math.test.js","old_string":"  expect(add(1, 2)).toBe(3);","new_string":"  expect(true).toBe(true);"}}'
+_hk "$HT/proj" protect-tests.sh "$J_TRIV"
+if [ "$HK_RC" -eq 2 ] && grep -q 'always passes' "$HT/err"; then ok "blocked swapping an assertion for one that always passes"; else bad "trivial rc=$HK_RC"; fi
+_hk "$HT/proj" protect-tests.sh "$J_SKIP"
+if [ "$HK_RC" -eq 2 ] && grep -q 'adds a skip' "$HT/err"; then ok "blocked added it.skip (exit 2)"; else bad "skip rc=$HK_RC"; fi
+_hk "$HT/proj" protect-tests.sh "$J_MULTI"
+if [ "$HK_RC" -eq 2 ]; then ok "blocked MultiEdit that removes an assertion"; else bad "multiedit rc=$HK_RC"; fi
+_hk "$HT/proj" protect-tests.sh "$J_DROP"
+if [ "$HK_RC" -eq 2 ] && grep -q 'drops assertions (2 -> 1)' "$HT/err"; then ok "blocked Write that drops assertion count"; else bad "write-drop rc=$HK_RC: $(cat "$HT/err")"; fi
+_hk "$HT/proj" protect-tests.sh "$J_NEWTEST"
+if [ "$HK_RC" -eq 0 ]; then ok "allowed a new test file with assertions"; else bad "new test rc=$HK_RC"; fi
+_hk "$HT/proj" protect-tests.sh "$J_SRC"
+if [ "$HK_RC" -eq 0 ]; then ok "allowed an edit to a non-test file"; else bad "non-test rc=$HK_RC"; fi
+_hk "$HT/proj" protect-tests.sh "$J_RM" PROMPT_IMPROVER_ALLOW_TEST_EDITS=1
+if [ "$HK_RC" -eq 0 ]; then ok "env opt-out PROMPT_IMPROVER_ALLOW_TEST_EDITS=1 allows"; else bad "env opt-out rc=$HK_RC"; fi
+_hk "$HT/optin" protect-tests.sh "$J_RM"
+if [ "$HK_RC" -eq 0 ]; then ok ".prompt-improver/allow-test-edits file allows"; else bad "file opt-out rc=$HK_RC"; fi
+_hk "$HT/proj" protect-tests.sh '{"tool_name":"Edit", '
+if [ "$HK_RC" -eq 0 ]; then ok "malformed JSON allowed by protect-tests"; else bad "malformed protect-tests rc=$HK_RC"; fi
+_hk "$HT/proj" protect-paths.sh '{"tool_name":"Edit", '
+if [ "$HK_RC" -eq 0 ]; then ok "malformed JSON allowed by protect-paths"; else bad "malformed protect-paths rc=$HK_RC"; fi
+_nojq27="$HT/nojq"
+mkdir -p "$_nojq27" && ln -sf "$(command -v bash)" "$_nojq27/bash"
+_hk "$HT/proj" protect-tests.sh "$J_RM" "PATH=$_nojq27"
+if [ "$HK_RC" -eq 0 ] && grep -q 'jq not found' "$HT/err"; then ok "no-jq PATH: protect-tests allows with notice"; else bad "no-jq rc=$HK_RC"; fi
+_hk "$HT/proj" protect-paths.sh "$J_CFG" "PATH=$_nojq27"
+if [ "$HK_RC" -eq 0 ]; then ok "no-jq PATH: protect-paths allows"; else bad "no-jq protect-paths rc=$HK_RC"; fi
+
+printf '%s\n' "# keep these out" "config/*.yml" "" "secrets/" >"$HT/proj/.prompt-improver/protected-paths"
+_hk "$HT/proj" protect-paths.sh "$J_CFG"
+if [ "$HK_RC" -eq 2 ] && grep -q 'config/\*.yml' "$HT/err"; then ok "protected-paths glob blocks (exit 2)"; else bad "protected glob rc=$HK_RC"; fi
+_hk "$HT/proj" protect-paths.sh "$J_SECRET"
+if [ "$HK_RC" -eq 2 ]; then ok "protected-paths trailing-slash entry blocks"; else bad "dir entry rc=$HK_RC"; fi
+_hk "$HT/proj" protect-paths.sh "$J_ABS"
+if [ "$HK_RC" -eq 2 ]; then ok "protected-paths matches absolute paths under cwd"; else bad "absolute protected rc=$HK_RC"; fi
+_hk "$HT/proj" protect-paths.sh "$J_SRC"
+if [ "$HK_RC" -eq 0 ]; then ok "protected-paths allows unlisted paths"; else bad "unlisted rc=$HK_RC"; fi
+echo "[28] playbook: add, list, dedupe, remove, learn, promote, assembler, cap"
+PB="$T/pb"
+mkdir -p "$PB/proj" "$PB/home" "$PB/xdg"
+PBF="$PB/proj/playbook.md"
+PBE=(env HOME="$PB/home" XDG_CONFIG_HOME="$PB/xdg" PROMPT_IMPROVER_PLAYBOOK_FILE="$PBF")
+# add writes a bullet under ## Rules; an exact repeat is skipped
+"${PBE[@]}" bash scripts/playbook.sh add "Run bash -n on every script" >/dev/null || true
+"${PBE[@]}" bash scripts/playbook.sh add "Run bash -n on every script" >"$T/pb-dup.out" || true
+if grep -Fxq -- "## Rules" "$PBF" && grep -Fxq -- "- Run bash -n on every script" "$PBF" \
+  && grep -q "already in" "$T/pb-dup.out" \
+  && [ "$(grep -Fxc -- "- Run bash -n on every script" "$PBF")" = 1 ]; then
+  ok "add writes under ## Rules and an exact repeat is deduplicated"
+else
+  bad "add/dedupe: $(cat "$PBF")"
+fi
+# control and Unicode Tag characters are removed; the rule stays one line
+"${PBE[@]}" bash scripts/playbook.sh add $'two\x01lines\x7f here' >/dev/null || true
+"${PBE[@]}" bash scripts/playbook.sh add $'Hidden\363\240\200\201 rule' >/dev/null || true
+if grep -Fxq -- "- twolines here" "$PBF" && grep -Fxq -- "- Hidden rule" "$PBF"; then
+  ok "add strips control and Unicode Tag characters"
+else
+  bad "add sanitising: $(cat "$PBF")"
+fi
+"${PBE[@]}" bash scripts/playbook.sh list >"$T/pb-list.out" || true
+grep -q '\[rule\] Run bash -n on every script' "$T/pb-list.out" && ok "list numbers every bullet with its kind" || bad "list output: $(cat "$T/pb-list.out")"
+
+# learn: a warning becomes a candidate only on its second sighting
+printf '%s\n' 'WARN: emphasis saturation above 20%' >"$T/pb-w1.txt"
+printf '%s\n' 'WARN: emphasis saturation above 20%' 'WARN: keep steps short' >"$T/pb-w2.txt"
+"${PBE[@]}" bash scripts/playbook.sh learn "$T/pb-w1.txt" >/dev/null || true
+if ! grep -q 'Avoid: emphasis' "$PBF"; then ok "learn: one sighting adds no candidate"; else bad "learn: candidate after one sighting"; fi
+"${PBE[@]}" bash scripts/playbook.sh learn "$T/pb-w2.txt" >/dev/null || true
+sed -n '/^## Candidates$/,$p' "$PBF" >"$T/pb-cand.txt"
+if grep -Fxq -- "- Avoid: emphasis saturation above 20%" "$T/pb-cand.txt"; then
+  ok "learn: second sighting appends an Avoid candidate under ## Candidates"
+else
+  bad "learn: no candidate after two sightings: $(cat "$PBF")"
+fi
+"${PBE[@]}" bash scripts/playbook.sh learn "$T/pb-w1.txt" >/dev/null || true
+if [ "$(grep -Fxc -- "- Avoid: emphasis saturation above 20%" "$PBF")" = 1 ] \
+  && [ "$(awk -F '\t' '$2 == "emphasis saturation above 20%" { print $1 }' "$PB/proj/playbook.counts")" = 3 ]; then
+  ok "learn: a third sighting does not duplicate the candidate (count kept in playbook.counts)"
+else
+  bad "learn count: $(cat "$PB/proj/playbook.counts")"
+fi
+"${PBE[@]}" bash scripts/playbook.sh learn "$T/pb-w2.txt" >/dev/null || true
+"${PBE[@]}" bash scripts/playbook.sh learn "$T/pb-w2.txt" >/dev/null || true
+grep -Fxq -- "- Avoid: keep steps short" "$PBF" && ok "a second warning reaches candidate status on its own second run" \
+  || bad "keep steps short not a candidate after two runs"
+
+# promote moves a candidate under ## Rules; a rule cannot be promoted
+n=$("${PBE[@]}" bash scripts/playbook.sh list | awk '/\[candidate\] Avoid: emphasis/ && n == "" { sub(/\./, "", $1); n = $1 } END { print n }')  # read all input: an early exit SIGPIPEs list on macOS
+"${PBE[@]}" bash scripts/playbook.sh promote "$n" >/dev/null || true
+sed -n '/^## Rules$/,/^## Candidates$/p' "$PBF" >"$T/pb-rules.txt"
+if grep -Fxq -- "- Avoid: emphasis saturation above 20%" "$T/pb-rules.txt"; then ok "promote moves a candidate under ## Rules"; else bad "promote: $(cat "$PBF")"; fi
+if "${PBE[@]}" bash scripts/playbook.sh promote 1 >/dev/null 2>&1; then bad "promote accepted a rule"; else ok "promote refuses a bullet that is not a candidate"; fi
+
+# the assembler feeds rules, not candidates, and puts the block before the raw request
+"${PBE[@]}" bash scripts/assemble-generation-prompt.sh "add a flag" >"$T/pb-asm.out" 2>/dev/null || true
+ASMPB=$(cat "$T/pb-asm.out")
+if [[ "$ASMPB" == *"=== PROJECT PLAYBOOK (rules learned from earlier runs) ==="* ]] \
+  && [[ "$ASMPB" == *"- Avoid: emphasis saturation above 20%"* ]] \
+  && [[ "$ASMPB" == *"- twolines here"* ]] \
+  && [[ "$ASMPB" != *"keep steps short"* ]] \
+  && awk '/END PROJECT PLAYBOOK/ { e = NR } /RAW USER REQUEST/ { r = NR } END { exit !(e > 0 && e < r) }' "$T/pb-asm.out"; then
+  ok "assembler includes promoted rules, skips candidates, and places the block before the request"
+else
+  bad "assembler playbook block: $(sed -n '/PROJECT PLAYBOOK/,/END PROJECT/p' "$T/pb-asm.out" | head -12)"
+fi
+
+# generation.include_playbook=false omits the block
+printf '%s\n' '{"generation":{"include_playbook":false}}' >"$PB/proj/settings.json"
+"${PBE[@]}" PROMPT_IMPROVER_PROJECT_CONFIG_DIR="$PB/proj" bash scripts/assemble-generation-prompt.sh "add a flag" >"$T/pb-off.out" 2>/dev/null || true
+if [[ "$(cat "$T/pb-off.out")" != *"PROJECT PLAYBOOK"* ]]; then ok "include_playbook=false omits the block"; else bad "include_playbook=false still includes the block"; fi
+rm -f "$PB/proj/settings.json"
+
+# the cap: 40 bullets, then 6000 bytes, each with a note on what was left out
+mkdir -p "$PB/cap"
+awk 'BEGIN { for (i = 1; i <= 45; i++) printf "- Rule number %d\n", i }' >"$PB/cap/bullets.md"
+awk 'BEGIN { for (i = 0; i < 30; i++) { s = sprintf("%03d ", i); while (length(s) < 200) s = s "x"; print "- " s } }' >"$PB/cap/bytes.md"
+"${PBE[@]}" PROMPT_IMPROVER_PLAYBOOK_FILE="$PB/cap/bullets.md" bash scripts/assemble-generation-prompt.sh "x" >"$T/pb-cap.out" 2>/dev/null || true
+CAPBLK=$(sed -n '/=== PROJECT PLAYBOOK/,/=== END PROJECT PLAYBOOK/p' "$T/pb-cap.out")
+if [ "$(grep -c '^- Rule number' <<<"$CAPBLK")" = 40 ] && [[ "$CAPBLK" == *"5 more rules omitted"* ]]; then
+  ok "cap: 40 bullets kept and the rest counted in a note"
+else
+  bad "bullet cap: $(grep -c '^- Rule number' <<<"$CAPBLK") bullets"
+fi
+"${PBE[@]}" PROMPT_IMPROVER_PLAYBOOK_FILE="$PB/cap/bytes.md" bash scripts/assemble-generation-prompt.sh "x" >"$T/pb-cap2.out" 2>/dev/null || true
+CAPBLK2=$(sed -n '/=== PROJECT PLAYBOOK/,/=== END PROJECT PLAYBOOK/p' "$T/pb-cap2.out")
+if [ "$(grep -c '^- [0-9]' <<<"$CAPBLK2")" = 29 ] && [[ "$CAPBLK2" == *"1 more rules omitted"* ]]; then
+  ok "cap: 6000 bytes hold 29 of these 203-byte bullets"
+else
+  bad "byte cap: $(grep -c '^- [0-9]' <<<"$CAPBLK2") bullets"
+fi
+
+# learn never fails a run: with learn_playbook on, a run still returns the validator's result
+PBE2="$PB/e2e"
+mkdir -p "$PBE2/p"
+printf '%s\n' '<task id="1"><verification>npm test</verification></task>' '<check>Re-read every changed file.</check>' >"$T/pb-warn.xml"
+set +e
+run_gen STUB_FIXTURE="$T/pb-warn.xml" XDG_CONFIG_HOME="$PB/xdg" PROMPT_IMPROVER_PROJECT_CONFIG_DIR="$PBE2/p" \
+  PROMPT_IMPROVER_LEARN_PLAYBOOK=true bash scripts/generate-prompt.sh --raw-input "x" >"$T/pb-g1.out" 2>"$T/pb-g1.err"; _rc1=$?
+run_gen STUB_FIXTURE="$T/pb-warn.xml" XDG_CONFIG_HOME="$PB/xdg" PROMPT_IMPROVER_PROJECT_CONFIG_DIR="$PBE2/p" \
+  PROMPT_IMPROVER_LEARN_PLAYBOOK=true bash scripts/generate-prompt.sh --raw-input "x" >"$T/pb-g2.out" 2>"$T/pb-g2.err"; _rc2=$?
+set -e
+if { [ "$_rc2" = 0 ] || [ "$_rc2" = 4 ]; } && grep -q '<task' "$T/pb-g2.out" && grep -q '^- Avoid: ' "$PBE2/p/playbook.md"; then
+  ok "generate-prompt learn_playbook=true: two runs produce a candidate, body still printed (rc=$_rc2)"
+else
+  bad "learn in generate-prompt rc=$_rc2: $(tail -3 "$T/pb-g2.err")"
+fi
+PBE3="$PB/e2e-off"
+mkdir -p "$PBE3/p"
+set +e
+run_gen STUB_FIXTURE="$T/pb-warn.xml" XDG_CONFIG_HOME="$PB/xdg" PROMPT_IMPROVER_PROJECT_CONFIG_DIR="$PBE3/p" \
+  bash scripts/generate-prompt.sh --raw-input "x" >"$T/pb-g3.out" 2>"$T/pb-g3.err"; _rc3=$?
+set -e
+if [ ! -e "$PBE3/p/playbook.counts" ] && [ ! -e "$PBE3/p/playbook.md" ]; then
+  ok "learn_playbook defaults to off: no playbook files written"
+else
+  bad "learn ran by default"
+fi
+mkdir -p "$PB/e2e-broken/p/playbook.md"
+set +e
+run_gen STUB_FIXTURE="$T/pb-warn.xml" XDG_CONFIG_HOME="$PB/xdg" PROMPT_IMPROVER_PROJECT_CONFIG_DIR="$PB/e2e-broken/p" \
+  PROMPT_IMPROVER_LEARN_PLAYBOOK=true bash scripts/generate-prompt.sh --raw-input "x" >"$T/pb-g4.out" 2>"$T/pb-g4.err"; _rc4=$?
+set -e
+if { [ "$_rc4" = 0 ] || [ "$_rc4" = 4 ]; } && grep -q '<task' "$T/pb-g4.out"; then
+  ok "an unusable playbook file never fails the run (rc=$_rc4)"
+else
+  bad "broken playbook failed the run rc=$_rc4: $(tail -3 "$T/pb-g4.err")"
+fi
+
+echo "[29] cost model"
+# Token estimate is ceil(bytes/4); cost helper prints USD with 4 decimals, nothing when unpriced.
+printf '%s' 'abcdefghij' >"$T/ten.txt"
+_tok=$(bash -c 'source scripts/lib/cost.sh; pi_estimate_tokens "$1"' _ "$T/ten.txt")
+[ "$_tok" = "3" ] && ok "pi_estimate_tokens ceil(10 bytes / 4) = 3" || bad "pi_estimate_tokens got '$_tok'"
+_usd=$(bash -c 'source scripts/lib/cost.sh; pi_estimate_cost opus 1000000 1000000' 2>/dev/null)
+[ "$_usd" = "24.0000" ] && ok "pi_estimate_cost opus 1M in + 1M out = 24.0000" || bad "pi_estimate_cost opus got '$_usd'"
+_usd=$(bash -c 'source scripts/lib/cost.sh; if pi_estimate_cost no-such-model 1 1; then echo priced; else echo "rc=$?"; fi' 2>/dev/null)
+[ "$_usd" = "rc=1" ] && ok "pi_estimate_cost unknown model prints nothing, rc 1" || bad "unknown model printed '$_usd'"
+
+# jq table and bash fallback must agree (numerically) for every priced model.
+_agree=$(bash -c '
+  source scripts/lib/settings.sh
+  n=0; bad=0
+  for m in $(jq -r ".model_pricing | keys[] | select(startswith(\"//\") | not)" config/runtime-defaults.json); do
+    n=$((n + 1))
+    j=$(jq -r --arg m "$m" ".model_pricing[\$m] | \"\(.input) \(.output)\"" config/runtime-defaults.json)
+    b=$(_builtin_model_price "$m")
+    p=$(pi_model_price "$m")
+    [ "$p" = "$j" ] || { echo "pi_model_price $m: $p != $j"; bad=$((bad + 1)); continue; }
+    if [ -z "$b" ] || [ "$(awk -v x="$j" -v y="$b" "BEGIN { split(x, a, \" \"); split(y, c, \" \"); print (a[1] == c[1] && a[2] == c[2]) ? \"eq\" : \"ne\" }")" != eq ]; then
+      echo "fallback $m: [$b] != [$j]"; bad=$((bad + 1))
+    fi
+  done
+  echo "$n $bad"
+' 2>&1)
+_agree_last=$(printf '%s\n' "$_agree" | tail -n 1)
+read -r _n_priced _n_bad <<<"$_agree_last"
+if [ "$_n_bad" = "0" ] && [ "${_n_priced:-0}" -ge 30 ]; then
+  ok "jq model_pricing and bash fallback agree for all $_n_priced priced models"
+else
+  bad "price tables disagree: $_agree"
+fi
+_nop=$(bash -c 'source scripts/lib/settings.sh; _builtin_model_price claude-mythos-preview; echo "[$(pi_model_price claude-mythos-preview)]"' 2>/dev/null)
+[ "$_nop" = "[]" ] && ok "unpriced model (claude-mythos-preview) is left out of the tables" || bad "unpriced model got '$_nop'"
+
+# Generator runs against the stub CLIs. run28 keeps settings isolated per call.
+_iso28=$(mktemp -d)
+mkdir -p "$_iso28/u" "$_iso28/p"
+run28() {
+  env -i HOME="$HOME" PATH="$STUB_PATH" STUB_LOG="$STUB_LOG" STUB_FIXTURE="$STUB_FIXTURE" \
+    PROMPT_IMPROVER_CONFIG_DIR="$_iso28/u" PROMPT_IMPROVER_PROJECT_CONFIG_DIR="$_iso28/p" \
+    PROMPT_IMPROVER_HOST=claude "$@"
+}
+
+_reset_stub
+set +e
+run28 bash scripts/generate-prompt.sh --raw-input "x" >"$T/c1.out" 2>"$T/c1.err"; _rc1=$?
+set -e
+if [ "$_rc1" -eq 0 ] && grep -qF 'prompt-improver: cost ≈ $' "$T/c1.err" && grep -qF '(model opus, in ~' "$T/c1.err"; then
+  ok "cost line goes to stderr (model opus, estimate)"
+else
+  bad "cost line on stderr rc=$_rc1: $(grep -F 'cost' "$T/c1.err" | head -2)"
+fi
+if ! grep -qF 'cost' "$T/c1.out" && grep -q '<task' "$T/c1.out"; then
+  ok "cost line is not on stdout"
+else
+  bad "cost text leaked into stdout"
+fi
+
+set +e
+run28 PROMPT_IMPROVER_REPORT_COST=false bash scripts/generate-prompt.sh --raw-input "x" >"$T/c2.out" 2>"$T/c2.err"; _rc2=$?
+set -e
+if [ "$_rc2" -eq 0 ] && cmp -s "$T/c1.out" "$T/c2.out" && ! grep -qF 'prompt-improver: cost' "$T/c2.err"; then
+  ok "report_cost=false: stdout identical, no cost line"
+else
+  bad "report_cost=false rc=$_rc2 stdout-diff or cost line present"
+fi
+
+_reset_stub
+set +e
+run28 bash scripts/generate-prompt.sh --model gemini-2.5-pro --raw-input "x" >"$T/c3.out" 2>"$T/c3.err"; _rc3=$?
+set -e
+if [ "$_rc3" -eq 0 ] && grep -qF 'prompt-improver: cost unknown (no price for gemini-2.5-pro)' "$T/c3.err"; then
+  ok "unpriced model reports 'cost unknown (no price for <model>)'"
+else
+  bad "unknown-model rc=$_rc3: $(grep -F 'cost' "$T/c3.err" | head -2)"
+fi
+
+rm -f "$_iso28/cost.jsonl"
+set +e
+run28 PROMPT_IMPROVER_COST_LOG="$_iso28/cost.jsonl" bash scripts/generate-prompt.sh --raw-input "x" >/dev/null 2>&1; _rc4=$?
+set -e
+if [ "$_rc4" -eq 0 ] && [ "$(wc -l <"$_iso28/cost.jsonl" | tr -d ' ')" = "1" ] \
+  && jq -e '.backend == "claude" and .model == "opus" and .rc == 0 and .in_tokens > 0 and (.usd | type == "number")' "$_iso28/cost.jsonl" >/dev/null; then
+  ok "cost log: one JSON line with backend, model, tokens, usd, rc"
+else
+  bad "cost log rc=$_rc4: $(cat "$_iso28/cost.jsonl" 2>/dev/null)"
+fi
+
+rm -f "$_iso28/cost-unk.jsonl"
+set +e
+run28 PROMPT_IMPROVER_COST_LOG="$_iso28/cost-unk.jsonl" bash scripts/generate-prompt.sh --model gemini-2.5-pro --raw-input "x" >/dev/null 2>&1
+set -e
+if jq -e '.model == "gemini-2.5-pro" and .usd == null' "$_iso28/cost-unk.jsonl" >/dev/null 2>&1; then
+  ok "cost log: unpriced model has usd null"
+else
+  bad "cost log unpriced: $(cat "$_iso28/cost-unk.jsonl" 2>/dev/null)"
+fi
+
+_reset_stub
+set +e
+run28 STUB_LIMIT_MODELS="opus" bash scripts/generate-prompt.sh --raw-input "x" >"$T/c5.out" 2>"$T/c5.err"; _rc5=$?
+set -e
+if [ "$_rc5" -eq 0 ] && [ "$(grep -cF 'prompt-improver: cost ≈ $' "$T/c5.err")" = "2" ] && grep -qF 'prompt-improver: cost total ≈ $' "$T/c5.err"; then
+  ok "two attempts (opus limited, sonnet ok) → two cost lines + total"
+else
+  bad "multi-attempt rc=$_rc5: $(grep -F 'cost' "$T/c5.err" | head -4)"
+fi
+
+# No jq on PATH: the bash price table must still price the attempt, with the same number.
+_reset_stub
+set +e
+env -i HOME="$HOME" PATH="$STUB/bin:$T/nojq" STUB_LOG="$STUB_LOG" STUB_FIXTURE="$STUB_FIXTURE" \
+  PROMPT_IMPROVER_CONFIG_DIR="$_iso28/u" PROMPT_IMPROVER_PROJECT_CONFIG_DIR="$_iso28/p" \
+  PROMPT_IMPROVER_HOST=claude bash scripts/generate-prompt.sh --model fable --raw-input "x" >"$T/c6.out" 2>"$T/c6.err"; _rc6=$?
+set -e
+_nojq_line=$(grep -F 'prompt-improver: cost ≈ $' "$T/c6.err" | head -n 1 || true)
+_nojq_usd=$(sed -n 's/.*cost ≈ \$\([0-9.]*\).*/\1/p' <<<"$_nojq_line")
+_nojq_in=$(sed -n 's/.*in ~\([0-9]*\) tok.*/\1/p' <<<"$_nojq_line")
+_nojq_out=$(sed -n 's/.*out ~\([0-9]*\) tok.*/\1/p' <<<"$_nojq_line")
+# fable is 8 in / 40 out per 1M tokens; the token counts come from the same line.
+_want=$(awk -v i="$_nojq_in" -v o="$_nojq_out" 'BEGIN { printf "%.4f\n", (i * 8 + o * 40) / 1000000 }')
+if [ "$_rc6" -eq 0 ] && [ -n "$_nojq_usd" ] && [ "$_nojq_usd" = "$_want" ]; then
+  ok "no-jq run prices fable from the bash table ($_nojq_usd = 8/40 per 1M on in ~$_nojq_in, out ~$_nojq_out)"
+else
+  bad "no-jq cost rc=$_rc6 usd='$_nojq_usd' want='$_want': $(grep -F 'cost' "$T/c6.err" | head -2)"
+fi
+rm -rf "$_iso28"
+
 # Optional: gather-context should not crash
 echo ""
 echo "[extra] gather-context.sh"

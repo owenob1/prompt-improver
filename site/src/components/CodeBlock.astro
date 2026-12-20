@@ -9,7 +9,7 @@ import { transformerColorizedBrackets } from '@shikijs/colorized-brackets';
 import { transformerRenderIndentGuides } from '@shikijs/transformers';
 import { CopyButton } from '@/components/CopyButton';
 
-const LANGS = { bash: 'Shell', json: 'JSON', jsonc: 'JSON' } as const;
+const LANGS = { bash: 'Shell', json: 'JSON', jsonc: 'JSON', xml: 'XML' } as const;
 const transformers = [transformerColorizedBrackets(), transformerRenderIndentGuides()];
 
 interface Props {
