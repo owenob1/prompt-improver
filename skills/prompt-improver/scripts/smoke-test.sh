@@ -1287,7 +1287,7 @@ grep -Fxq -- "- Avoid: keep steps short" "$PBF" && ok "a second warning reaches 
   || bad "keep steps short not a candidate after two runs"
 
 # promote moves a candidate under ## Rules; a rule cannot be promoted
-n=$("${PBE[@]}" bash scripts/playbook.sh list | awk '/\[candidate\] Avoid: emphasis/ { sub(/\./, "", $1); print $1; exit }')
+n=$("${PBE[@]}" bash scripts/playbook.sh list | awk '/\[candidate\] Avoid: emphasis/ && n == "" { sub(/\./, "", $1); n = $1 } END { print n }')  # read all input: an early exit SIGPIPEs list on macOS
 "${PBE[@]}" bash scripts/playbook.sh promote "$n" >/dev/null || true
 sed -n '/^## Rules$/,/^## Candidates$/p' "$PBF" >"$T/pb-rules.txt"
 if grep -Fxq -- "- Avoid: emphasis saturation above 20%" "$T/pb-rules.txt"; then ok "promote moves a candidate under ## Rules"; else bad "promote: $(cat "$PBF")"; fi
