@@ -1,0 +1,17 @@
+fast-path: jev L1 1070ms, prior cache, L1b 605ms — triage=trivial cell=bugfix.script fit=? target=none multi=0.0086 clarity=1.1952 risk=0.2162 complexity=1.171
+fast-path: tier C: unclear request (clarity 1.1952); LLM (high tier) with Jev grounding (1971ms)
+Gathered deterministic project context (4478 bytes).
+Using backend: claude via host CLI (claude) (model: opus)
+Trying backend: claude (model: opus)
+PASS: task blocks found (1)
+PASS: all tasks have verification (1/1)
+PASS: check block present
+WARN: no typecheck command found — add tsc/mypy/cargo check when the project is typed, or note N/A for script-only repos
+PASS: escape clause present
+PASS: done line present
+PASS: stops block present
+PASS: assumptions block present
+PASS: check block re-reads changed files
+WARN: check block missing typecheck or explicit N/A verification
+
+VALIDATION: PASS (2 warning(s))

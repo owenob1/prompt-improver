@@ -1,0 +1,108 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill under skills/prompt-improver/, plus mcp/ (TypeScript Cloudflare Worker) and site/ (Astro + shadcn/ui). It has no Stripe integration.</project>
+  <scope>The skill's retry and fallback path: skills/prompt-improver/scripts/generate-prompt.sh (the model cascade loop and `_model_for_backend`), skills/prompt-improver/scripts/lib/settings.sh (`is_account_limit_failure`, `is_model_retryable_failure`, `is_rate_limit_message_only`, `get_model_fallback_chain`), skills/prompt-improver/scripts/lib/backend-common.sh (per-attempt timeout, exit-code mapping), and the `model_fallback_chains`, `limit_detection`, `cascade_scan_order` and `generation` tables in skills/prompt-improver/config/runtime-defaults.json.</scope>
+  <conventions>
+    - The CLAUDE.md "Backend/model resolution" section is the documented design: on failure, walk a model cascade on the current CLI. An account-level limit skips the rest of that CLI and moves to the next `preferred_backends` entry on PATH. A fallback CLI uses its own default model.
+    - Limit classification reads stdout and stderr. Limit messages sometimes arrive with exit 0, so output is checked even on success.
+    - Exit code 3 with `HOST_BOUNCE:RATE_LIMITED` hands the request back to the host. It does not retry.
+    - grok.sh passes `hang_ok=true`: non-empty stdout on exit 124/137/143 counts as success.
+  </conventions>
+</context>
+
+<done>A comparison report maps each Stripe SDK retry recommendation to what prompt-improver does today: match, gap, or not applicable. Each row cites a file:line and a Stripe source URL. No repository files are changed.</done>
+
+<assumptions>
+  <assumption status="default" category="terminology">"Our retry strategy" means the skill's backend/model cascade and limit handling in generate-prompt.sh and lib/settings.sh. Reason: it is the only retry logic CLAUDE.md documents. mcp/ is stateless and calls no model.</assumption>
+  <assumption status="ask" category="scope">Is this comparison about prompt-improver's CLI cascade, or about a Stripe integration in another codebase? Likely: prompt-improver's cascade (proceed with the default), or another repo (stop and get its path).</assumption>
+  <assumption status="default" category="scope">Reference SDK: stripe-node, plus Stripe's language-neutral error-handling and idempotency docs. Reason: mcp/ is TypeScript. Where stripe-python differs, note it in one line.</assumption>
+  <assumption status="default" category="output-format">The report goes in the final message as a table: Stripe recommendation / prompt-improver behaviour / file:line / verdict / suggested change. No file is written. Reason: plan mode, and the request asks for a comparison, not a change.</assumption>
+  <assumption status="confirmed" category="scope">Comparison only. No code changes. (source: the request)</assumption>
+</assumptions>
+
+<research>
+  Look up before task 1, from the named source, and record each URL with the date checked:
+  - Stripe's default retry count, and the setting that changes it (`maxNetworkRetries` in stripe-node). (source: stripe-node README and docs.stripe.com error-handling page)
+  - Backoff shape: initial delay, maximum delay, jitter, and whether `Retry-After` is honoured. (source: stripe-node source on GitHub at the latest release tag; record the tag)
+  - Which failures Stripe retries and which it never retries: connection errors, 409, 429, 5xx, and the `Stripe-Should-Retry` header. (source: docs.stripe.com error handling and rate-limits pages)
+  - Idempotency keys: when the SDK adds them automatically and why retries depend on them. (source: docs.stripe.com/api/idempotent_requests)
+  - Rate-limit guidance: backoff with jitter, and limiting concurrency rather than retrying harder. (source: docs.stripe.com/rate-limits)
+  Explore the codebase (tier 1, then one batch of targeted searches):
+  - Read CLAUDE.md and AGENTS.md.
+  - Read the files named in <scope>. Run `grep -n` for `sleep`, `backoff`, `retry`, `attempt`, `timeout` and `cascade` in skills/prompt-improver/scripts/ to find any delay or attempt cap.
+</research>
+
+<task id="1" name="map-current-strategy">
+  <description>Describe prompt-improver's retry behaviour as it is in the code. Use the same dimensions the Stripe research produced.</description>
+  <requirements>
+    - For each dimension, record the behaviour with file:line: max attempts, delay between attempts (or none), jitter, which signals trigger a retry, which trigger a backend switch, which bounce to the host, the per-attempt timeout, and handling of limit text on exit 0.
+    - Note which values are user-overridable through runtime-defaults.json or `PROMPT_IMPROVER_*` env vars.
+    - Where the jq path and the Bash fallback behave differently, record both.
+  </requirements>
+  <verification>
+    - `grep -n "is_account_limit_failure\|is_model_retryable_failure\|is_rate_limit_message_only" skills/prompt-improver/scripts/lib/settings.sh` matches the definitions you cite.
+    - `jq '.model_fallback_chains, .limit_detection, .cascade_scan_order' skills/prompt-improver/config/runtime-defaults.json` prints the tables you summarise.
+  </verification>
+</task>
+
+<task id="2" name="compare-and-recommend" depends-on="1">
+  <description>Build the comparison table, then list recommended changes ranked by impact.</description>
+  <examples>
+    <example>
+      <input>Stripe: exponential backoff with jitter between retries.</input>
+      <output>Verdict: gap, if the cascade moves to the next model immediately with no delay. Suggested change: a short jittered delay before re-invoking the same CLI on a retryable limit only.</output>
+      <reasoning>The concern applies directly. Both call a rate-limited remote API, and back-to-back retries make the limit worse.</reasoning>
+    </example>
+    <example>
+      <input>Stripe: send an idempotency key so a retried POST cannot charge twice.</input>
+      <output>Verdict: not applicable. Generation is read-only and has no side effects to duplicate. Cite the CLAUDE.md rule that generators stay read-only.</output>
+      <reasoning>The recommendation protects against duplicate writes. The skill makes no writes, so marking it a gap would be wrong.</reasoning>
+    </example>
+    <example>
+      <input>Stripe: do not retry 4xx except 409 and 429.</input>
+      <output>Verdict: match, or a partial match. prompt-improver separates retryable limits from account-level limits and moves on rather than repeating. Cite the classifier functions.</output>
+      <reasoning>The underlying principle carries over even though the signals are CLI output text, not HTTP status codes. Judge on the principle, then note the mismatch in the signals.</reasoning>
+    </example>
+  </examples>
+  <requirements>
+    - Each row needs a Stripe source URL and a file:line. Mark a row "unverified" if either is missing.
+    - Recommendations must respect the documented design: cross-family fallback stays on the fallback CLI's own default model, tables stay user-overridable, and the jq/Bash-fallback pairs are both named for any change.
+  </requirements>
+  <verification>
+    - Count the table rows. Confirm every research question has a row.
+    - Confirm every row has both a URL and a file:line, or carries the "unverified" label.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Run sequentially: research, then task 1, then task 2.</strategy>
+  <constraints>
+    - Do not edit any file, including CHANGELOG.md. This run produces a report only.
+    - Describe the code from what you read, not from CLAUDE.md alone. Where the code and CLAUDE.md disagree, report the disagreement as a finding.
+    - Cite Stripe behaviour from current docs or a tagged source, not from memory. SDK defaults change between major versions.
+  </constraints>
+  <out-of-scope>
+    - Implementing any recommended change.
+    - Adding a Stripe dependency or a Stripe integration.
+    - Changing the mcp/ server.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If the user meant a Stripe integration in another codebase, name that once and stop the code mapping. Still report the Stripe research.
+    Do not invent a Stripe retry layer for this repo to compare against.
+  </escape>
+</execution>
+
+<check>
+  - Confirm no files were changed: `git status --porcelain` prints nothing.
+  - Re-check three sampled file:line citations against the files.
+  - Report the status of each research question: answered / partial / unverified.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed: (include where you looked)
+</check>

@@ -39,7 +39,15 @@ Host agent session (Claude Code / Grok / …)
        ├─ gather-context.sh              deterministic repo facts (shell only, never AI search)
        ├─ assemble-generation-prompt.sh  references + context + raw request → one prompt file
        ├─ backends/<cli>.sh              headless invoke of the generator CLI
-       └─ validate-prompt.sh             structural checks on the XML
+       ├─ validate-prompt.sh             structural checks on the XML
+       └─ fast-path.sh (EXPERIMENTAL, fast_path.mode ≠ off; runs before context and assembly)
+            └─ compile/pipeline.sh       Jev v2: library cells compiled with Jev decisions
+                 ├─ candidates.sh        L0: request entities/spans, git ls-files cards, rule sentences, commands (cached)
+                 ├─ target.sh            the target file's usage, options and callers (read, never run)
+                 ├─ l1.jq ∥ prior.jq ∥ l1b.jq   concurrent /systemone calls; answers cached by request hash
+                 ├─ understand.jq + compile.jq   guarded items → XML + trace + gaps
+                 └─ tier A: exit 0, compiled spec · tier B: gapfill.sh (LLM writes only the gaps)
+                    · tier C: grounding block added to the full generation prompt
   └─ host executes the XML (execute mode) or shows it (plan mode)
 ```
 
@@ -89,6 +97,8 @@ Four merge layers, later wins: `config/runtime-defaults.json` → `config/settin
 **Model ids are sanitised.** `pi_is_safe_model_id` rejects anything outside `[A-Za-z0-9._:/@+[]-]` before a model reaches a command line; templates also get `{model}` via `printf %q`.
 
 **Backend scripts share `lib/backend-common.sh`.** It owns the per-attempt timeout (`timeout` → `gtimeout` → pure-bash watchdog), the 120 KB argv cap (Linux `MAX_ARG_STRLEN` is 128 KiB per argument, regardless of `ARG_MAX`) with stdin/file fallbacks, closed stdin, and exit-code mapping. Generators must stay read-only: every script disables tools or avoids auto-approval where the CLI allows it.
+
+**The Jev fast path must fail open and stay opt-in.** Any Jev error or timeout means "not served", and the unchanged LLM path runs. `fast_path.mode` ships `off` because the request and repo facts leave the machine (redacted by `pi_jev_redact`). Jev cannot generate text, so questions stay typed (`noul`/`choice`/`score`) and positively phrased, since Jev handles negation poorly. Put each candidate in its own question (the state stays the request, plus the target for L1b); rows packed into the state lose accuracy. Library cells live in `assets/library/*.json` (schema in `SCHEMA.md`; files starting with `_` are engine data): slots only take verbatim candidates, and every judgement-dependent item needs a guard, so an item that does not fit a request is dropped rather than emitted. Unreviewed cells (`provenance.reviewed_by: null`) are served only with `fast_path.allow_unreviewed`. The repo index in `compile/candidates.sh` (`git ls-files`, `git grep -F`) is allowed on the fast path only; `gather-context.sh` stays fixed-path. Smoke group `[26]` drives every tier against a stub `/systemone` keyed by question id. Investigation and benchmark: `docs/investigations/jev-v2-architecture.md`, `bench/jev/`.
 
 **Open questions gate execution.** A spec's `<assumptions>` lists gaps as `confirmed`/`default`/`ask`. Two or more `ask` items mean the host asks the user before executing (the MCP server enforces this in `validate_prompt`, max two rounds, tracked in the handle's `asked`). `ASK_THRESHOLD` in `mcp/src/server.ts` and the "open questions" warning in `validate-prompt.sh` must agree.
 

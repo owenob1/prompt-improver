@@ -1,0 +1,18 @@
+fast-path: jev L1 2032ms, prior cache, L1b 1110ms — triage=rough cell=none fit=? target=none multi=0.0742 clarity=0.997 risk=0.5092 complexity=2.0728
+fast-path: tier C: unclear request (clarity 0.997); LLM (high tier) with Jev grounding (3457ms)
+Gathered deterministic project context (4478 bytes).
+Using backend: claude via host CLI (claude) (model: opus)
+Trying backend: claude (model: opus)
+PASS: task blocks found (2)
+PASS: all tasks have verification (2/2)
+PASS: check block present
+PASS: typecheck/static-analysis command found
+PASS: escape clause present
+PASS: done line present
+PASS: stops block present
+PASS: assumptions block present
+WARN: spec runs tests but does not protect them — say tests may not be skipped, loosened or special-cased to get a pass
+WARN: no approach block — add one only when two designs were real, and state the choice
+PASS: check block re-reads changed files
+
+VALIDATION: PASS (2 warning(s))

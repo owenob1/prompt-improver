@@ -1,0 +1,113 @@
+<context>
+  <project>Cloudflare Worker in TypeScript under `mcp/` that serves the prompt-improver skill's rules over MCP at `/mcp` and serves the Astro info page from `site/` at `/`. The server is stateless and calls no model. The rest of the repo is a pure-Bash Agent Skill.</project>
+  <scope>The Worker in `mcp/`, specifically its request entry path ahead of the MCP handler in `mcp/src/server.ts`, plus its Wrangler config, its tests under `mcp/test/`, and `CHANGELOG.md`.</scope>
+  <conventions>
+    - CI job `mcp` runs `cd mcp && npm ci && npm run typecheck && npm test`. The full suite is `bash tests/smoke-test.sh`.
+    - `mcp/` is generated from the skill and must not become a second copy of the skill. `mcp/src/validate.ts` and `mcp/src/assemble.ts` are line-for-line ports of shell scripts. Leave them alone.
+    - Workers Builds deploys the Worker. There is no GitHub deploy workflow.
+    - Update `CHANGELOG.md` for user-facing changes.
+  </conventions>
+  <current-behavior>`/mcp` is public and has no request rate limit.</current-behavior>
+  <desired-behavior>Each API key gets at most 100 requests per minute. The next request returns HTTP 429 with a `Retry-After` header.</desired-behavior>
+</context>
+
+<done>The 101st request inside one minute with the same API key gets 429 with an integer `Retry-After`, a different key is unaffected, the info page at `/` is unaffected, and `cd mcp && npm run typecheck && npm test` exits 0.</done>
+
+<assumptions>
+  <assumption status="confirmed">The limit is 100 requests per minute per API key, and an over-limit request gets 429 with `Retry-After` (source: the request).</assumption>
+  <assumption status="ask" category="terminology">What is "the API key"? The Worker is a public MCP endpoint and may not take one today. Likely: (a) an existing header such as `Authorization: Bearer <key>`, or (b) a new optional header, with keyless clients limited per client IP.</assumption>
+  <assumption status="ask" category="failure-handling">What should happen to a request with no key, or with a key that is not recognised? Likely: (a) limit it per `CF-Connecting-IP` at the same 100/min, or (b) reject it with 401.</assumption>
+  <assumption status="default" category="scope">Only `/mcp` is limited. Static assets at `/` and `robots.txt` are not. Reason: the request says "API", and the page is static.</assumption>
+  <assumption status="default" category="ranges">The window is 60 seconds and the 101st request is the first one rejected. `Retry-After` is in whole seconds, minimum 1, and is the time until the key's window frees a slot. Reason: this is the plain reading of "per minute".</assumption>
+  <assumption status="default" category="failure-handling">If the limiter store errors, the request is allowed through (fail open) and a warning is logged. Reason: the MCP endpoint must stay reachable, and the limit exists to curb abuse, not for billing.</assumption>
+</assumptions>
+
+<research>
+  Look up before task 1, from the named source:
+  - The current options for rate limiting in a Worker: the Workers Rate Limiting binding (`ratelimits` in wrangler config, its allowed `period` values, and whether it is per-location and eventually consistent), Durable Objects, and KV (source: Cloudflare Workers docs).
+  - Whether the chosen option can report the remaining time, or whether `Retry-After` has to be computed (source: the same docs).
+  - How `@cloudflare/vitest-pool-workers` or the repo's current test setup exercises bindings in tests (source: Cloudflare testing docs, and `mcp/package.json`).
+  Explore the codebase:
+  - `CLAUDE.md` and `mcp/src/server.ts` for the request entry point, the wrangler config in `mcp/`, and the existing tests in `mcp/test/`. Stop once the entry point and the test pattern are known.
+  Record the chosen mechanism, its documented limits, and the source URLs before task 1 starts.
+</research>
+
+<task id="1" name="rate-limit-mcp-by-api-key">
+  <description>Add a per-API-key limit of 100 requests per minute in front of the MCP handler, returning 429 with `Retry-After` when a key goes over the limit.</description>
+
+  <approach>
+    Commit before editing:
+    - Store: a Durable Object keyed by the API key, holding a sliding window of timestamps. This gives an exact count and an exact `Retry-After`.
+    - Rejected alternatives: KV, which is eventually consistent, so its counts drift. The Rate Limiting binding, which is per-location and approximate, and which cannot give a precise `Retry-After`. Switch to the binding only if research shows it now offers global, exact counts and reports a reset time.
+    - Placement: one check at the Worker entry, before MCP dispatch. Leave tool handlers unchanged.
+  </approach>
+
+  <acceptance_criteria>
+    - WHEN a key sends its 1st through 100th request within 60 s, the Worker SHALL pass each one to the MCP handler unchanged.
+    - WHEN a key sends its 101st request within 60 s, the Worker SHALL return HTTP 429 with header `Retry-After: <integer ≥ 1>`.
+    - WHEN key A is over its limit, the Worker SHALL still serve key B.
+    - WHEN the oldest request in a key's window is more than 60 s old, the Worker SHALL accept that key's next request.
+    - WHEN a request hits a path outside `/mcp`, the Worker SHALL not count it toward any limit.
+    - IF the limiter store throws, THEN the Worker SHALL serve the request and log one warning.
+  </acceptance_criteria>
+
+  <examples>
+    <example>
+      <input>Key `k1` sends 100 requests between t=0s and t=30s, then 1 more at t=31s.</input>
+      <output>The request at t=31s gets 429 with `Retry-After: 29`.</output>
+      <reasoning>The window is a sliding 60 s. The oldest request at t=0 leaves the window at t=60, so the wait from t=31 is 29 s.</reasoning>
+    </example>
+    <example>
+      <input>Key `k1` is over its limit, and key `k2` sends its first request.</input>
+      <output>`k2` gets 200.</output>
+      <reasoning>Limits are tracked per key, so one key's usage does not affect another.</reasoning>
+    </example>
+    <example>
+      <input>`GET /` while `k1` is over its limit.</input>
+      <output>The info page is served, and nothing is counted.</output>
+      <reasoning>Only the API path is limited.</reasoning>
+    </example>
+  </examples>
+
+  <verification>
+    - `cd mcp && npm ci && npm run typecheck` exits 0.
+    - `cd mcp && npm test` exits 0, including new tests for the 100th, 101st, other-key, window-expiry, non-API-path and store-error cases. Use a controllable clock rather than real sleeps.
+    - `bash tests/smoke-test.sh` exits 0.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: research first, then the limiter, then the tests, then the CHANGELOG entry.</strategy>
+  <constraints>
+    - Do not log the raw API key or use it as a visible identifier. Hash it (SHA-256) before using it as a Durable Object name or putting it in a log line.
+    - Keep the MCP handlers stateless. All limiter state lives in the store.
+    - Do not edit `mcp/src/validate.ts`, `mcp/src/assemble.ts`, or the generated `mcp/src/generated/pack.ts`.
+    - Tests check correctness. Implement the general logic, and do not delete, skip or loosen existing assertions to get a pass. If a test is wrong, report it instead of changing it.
+  </constraints>
+  <out-of-scope>
+    - Issuing or managing API keys, tiers, or per-key quotas other than 100/min.
+    - Limits on the info page or on the Bash skill.
+    - Deploying. Workers Builds handles that.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If the account or plan cannot use Durable Objects, or the key question cannot be answered from the code, name the problem once. Then continue with the limiter logic and the tests behind an interface. Do not fall back to an in-memory per-isolate counter.
+  </escape>
+</execution>
+
+<check>
+  - Re-read every changed file and confirm there are no placeholders, empty functions, or `any` escapes.
+  - Run `cd mcp && npm run typecheck`, `cd mcp && npm test`, and `bash tests/smoke-test.sh`.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails. Fix those and re-run the commands above.
+  - Confirm `CHANGELOG.md` has an entry for the limit.
+  - Report status for each acceptance criterion: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

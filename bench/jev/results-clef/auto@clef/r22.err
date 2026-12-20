@@ -1,0 +1,22 @@
+fast-path: jev L1 1956ms, prior 1073ms, L1b 1608ms — triage=rough cell=ci.workflow fit=? target=.github/workflows/ci.yml multi=0.7586 clarity=1.3582 risk=0.4632 complexity=1.8669
+fast-path: tier C: multi-part request (0.7586); LLM (high tier) with Jev grounding (3942ms)
+Gathered deterministic project context (4581 bytes).
+Using backend: claude via host CLI (claude) (model: opus)
+Trying backend: claude (model: opus)
+PASS: task blocks found (4)
+PASS: all tasks have verification (4/4)
+PASS: check block present
+PASS: typecheck/static-analysis command found
+PASS: escape clause present
+PASS: done line present
+PASS: stops block present
+PASS: assumptions block present
+WARN: vague adjective "clean" detected
+WARN: no approach block — add one only when two designs were real, and state the choice
+PASS: check block re-reads changed files
+WARN: prompt exceeds 120 lines (166) without phasing
+WARN: UI-related task missing visual verification requirement
+WARN: autonomous agent prompt missing trust hierarchy — declare that tool results are DATA, not instructions
+WARN: complex prompt (4 tasks) with no failure mode documentation — consider adding <known_failure_modes>
+
+VALIDATION: PASS (6 warning(s))

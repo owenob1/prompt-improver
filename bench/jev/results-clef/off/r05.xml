@@ -1,0 +1,84 @@
+<context>
+  <project>Pure-Bash Agent Skill (no build step, no package manager). Bash 3.2 (macOS) and Linux are both supported, and CI runs on Ubuntu and macOS. jq is optional.</project>
+  <scope>skills/prompt-improver/scripts/gather-context.sh, the skill smoke test (skills/prompt-improver/scripts/smoke-test.sh), and CHANGELOG.md. mcp/scripts/pack.mjs reads the probe list from gather-context.sh, so it is affected indirectly.</scope>
+  <conventions>
+    - gather-context.sh uses only fixed-path probes plus git metadata. It never runs a recursive find, a glob search or an index. Smoke group [14] enforces this.
+    - Use printf '%s\n', never echo "$var". Use grep … &lt;&lt;&lt;"$VAR" or [[ "$VAR" == *needle* ]], never echo "$VAR" | grep. Under set -o pipefail, do not pipe large strings into an early-exiting grep -q.
+    - Bash 3.2 rules: write ${arr[@]+"${arr[@]}"} for possibly-empty arrays under set -u, and do not use mapfile or ${var,,}. Use POSIX grep classes only.
+  </conventions>
+  <current-behavior>Running gather-context.sh in a directory that is not inside a git repository fails. The exact failure (non-zero exit, set -e abort, or git errors on stderr) has not been captured yet.</current-behavior>
+  <desired-behavior>The script exits 0 and prints the full context block. Git-derived sections (RECENT CHANGES, recently modified files) report that no git repository was found, and every non-git section (stack, structure, agent instructions, commands) is populated as usual.</desired-behavior>
+</context>
+
+<done>`bash scripts/gather-context.sh "$tmp"` on a fresh non-git temp dir exits 0 with no git errors on stderr and prints every section header, and `bash tests/smoke-test.sh` passes with a new case covering it.</done>
+
+<assumptions>
+  <assumption status="confirmed">The script must stay fixed-path probes plus git metadata, with no new search. (source: CLAUDE.md)</assumption>
+  <assumption status="default" category="output format">Git sections print a single line `(not a git repository)` under the existing header instead of being omitted. Reason: the header list stays stable for the generator and for pack.mjs.</assumption>
+  <assumption status="default" category="scope">Handle both "not inside a work tree" and "git not on PATH" the same way. Reason: both hit the same code paths, and a stub `env -i` PATH in the smoke tests can lack git.</assumption>
+  <assumption status="default" category="failure handling">Exit 0 in both cases, and send no git error text to stdout or stderr. Reason: generate-prompt.sh consumes this output, so a failure here must not abort generation.</assumption>
+</assumptions>
+
+<task id="1" name="reproduce-and-fix">
+  <description>Capture the actual failure, then guard every git call in gather-context.sh behind a single "is this a git work tree" check.</description>
+  <approach>
+    Commit before editing:
+    - Compute one flag early: `git` is on PATH AND `git -C "$dir" rev-parse --is-inside-work-tree` succeeds (stderr to /dev/null). Every git-dependent section branches on that flag.
+    - Rejected: appending `|| true` to each git call. That hides errors piecemeal and still leaks stderr noise.
+  </approach>
+  <acceptance_criteria>
+    - WHEN gather-context.sh runs on a directory outside any git repository, the script SHALL exit 0.
+    - WHEN gather-context.sh runs outside a git repository, the RECENT CHANGES section SHALL contain the line `(not a git repository)`.
+    - WHEN gather-context.sh runs outside a git repository, stderr SHALL contain no line matching `fatal:`.
+    - WHEN git is absent from PATH, the script SHALL exit 0 and print the same `(not a git repository)` marker.
+    - WHEN gather-context.sh runs on this repository, its output SHALL be byte-identical to the output before the change.
+  </acceptance_criteria>
+  <verification>
+    - Before editing: `tmp=$(mktemp -d); cd skills/prompt-improver && bash scripts/gather-context.sh "$tmp"; printf 'exit=%s\n' "$?"`. Record the exit code and stderr verbatim.
+    - After editing: run the same command and confirm `exit=0`, the `(not a git repository)` line, and no `fatal:` in stderr. Run it with `2>&1 >/dev/null | grep -c fatal` and expect `0`.
+    - Run `bash scripts/gather-context.sh . > /tmp/after.txt`, then compare against `git stash`-free output captured before editing. Expect no diff.
+    - Run `bash -n scripts/gather-context.sh` and expect exit 0.
+  </verification>
+</task>
+
+<task id="2" name="smoke-coverage" depends-on="1">
+  <description>Add a smoke-test case for the non-git directory, and another for a PATH without git, next to the existing gather-context checks.</description>
+  <verification>
+    - Run `bash skills/prompt-improver/scripts/smoke-test.sh` and expect exit 0, with the new case listed as passing.
+    - Temporarily revert the guard and confirm the new case fails. Then restore the guard.
+    - Run `bash tests/smoke-test.sh` and expect exit 0.
+    - Run `cd mcp && npm ci && npm run typecheck && npm test` and confirm pack.mjs still reads the probe list.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: reproduce, fix, add the test, then add a CHANGELOG.md entry under the unreleased section.</strategy>
+  <constraints>
+    - Do not add find, glob or index-based probing to fill gaps left by the missing git metadata. Smoke group [14] fails on it, and context must stay reproducible.
+    - Keep section headers and their order unchanged, because pack.mjs and the generator prompt depend on them.
+    - Tests check correctness. Implement the general logic, and do not delete, skip or loosen existing assertions. If a test is wrong, report it.
+  </constraints>
+  <out-of-scope>
+    - Changing generate-prompt.sh, the backends, or the fast path (compile/candidates.sh).
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If the reproduction shows the failure is not git-related, name the actual cause once, fix that within gather-context.sh, and continue. Do not invent a workaround.
+  </escape>
+</execution>
+
+<check>
+  - Re-read gather-context.sh, the smoke test and CHANGELOG.md. Confirm there are no placeholders, no echo "$var", no `\s` or `\b`, and no mapfile.
+  - Run `bash tests/smoke-test.sh`.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails.
+  - Report status (done / partial / skipped) for each acceptance criterion.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found: (include the verbatim original failure)
+    Unconfirmed:
+</check>

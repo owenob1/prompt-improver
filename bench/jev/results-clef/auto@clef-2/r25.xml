@@ -1,0 +1,112 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill under `skills/prompt-improver/`, plus `mcp/` (a TypeScript Cloudflare Worker) and `site/`. `scripts/generate-prompt.sh` shells out headlessly to a generator CLI (`claude`, `codex`, `grok`, `gemini`, and others).</project>
+  <scope>Backend and model resolution, the failure cascade, and limit classification in `skills/prompt-improver/scripts/generate-prompt.sh`, `skills/prompt-improver/scripts/lib/settings.sh`, and the `runtime-defaults.json` tables (`model_fallback_chains`, `limit_detection`, `cascade_scan_order`, `default_models`, `supported_backends`). Read only.</scope>
+  <conventions>
+    From CLAUDE.md:
+    - On failure, the loop walks a model cascade on the current CLI. Every shipped chain starts with the requested id.
+    - An account-level limit skips the rest of that CLI and moves to the next `preferred_backends` entry on PATH. A retryable limit does not.
+    - A fallback CLI gets its own default model through `_model_for_backend`, never another family's id.
+    - `is_account_limit_failure`, `is_model_retryable_failure` and `is_rate_limit_message_only` in `lib/settings.sh` decide which kind of limit a failure is. Classification reads stdout and stderr. Limit messages sometimes arrive with exit 0, so output is checked even on success.
+    - Every jq table lookup has a hardcoded Bash fallback (`get_model_fallback_chain`, `_PI_BUILTIN_DEFAULT_MODELS_*`), so the cascade can differ when jq is absent.
+    - The exit code is 3 with `HOST_BOUNCE:RATE_LIMITED` when nothing succeeds.
+    - Smoke groups `[19]`–`[24]` drive the orchestrator against stub CLIs through `STUB_MODE[_<name>]` and `STUB_LIMIT_MODELS`.
+  </conventions>
+</context>
+
+<done>The user has a written explanation, citing `file:line`, of what happens, step by step, when the `claude` backend reports a weekly usage limit: how the failure is classified, which models and CLIs are tried next, and what exit code and stdout result. No repository files have changed.</done>
+
+<assumptions>
+  <assumption status="confirmed">The question is about the headless generator cascade in `generate-prompt.sh`, not about the MCP server, which calls no model. (source: CLAUDE.md)</assumption>
+  <assumption status="default" category="terminology">"Weekly limit" means the message the `claude` CLI prints when a plan's weekly usage cap is reached. The answer determines from the `limit_detection` patterns whether that text counts as account-level, retryable, or matches neither. Reason: the classification decides whether the cascade stays on `claude` or leaves it.</assumption>
+  <assumption status="default" category="output-format">The deliverable is an explanation in the chat reply, not a docs file or code change. Reason: the request is a question.</assumption>
+  <assumption status="default" category="scope">If the trace finds that a weekly-limit message is misclassified, report it as a finding with a proposed fix and a failing stub case. Do not edit code. Reason: plan mode, and the user asked how it works, not for a change.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase in tiers, and stop once each question below has a cited answer:
+  1. CLAUDE.md "Backend/model resolution" and "Settings" sections (already summarised above).
+  2. One batch of targeted searches with `rg -n` in `skills/prompt-improver/`:
+     - `rg -n 'is_account_limit_failure|is_model_retryable_failure|is_rate_limit_message_only|limit_detection' skills/prompt-improver`
+     - `rg -n 'get_model_fallback_chain|model_fallback_chains|_model_for_backend|preferred_backends|cascade_scan_order' skills/prompt-improver`
+     - `rg -n -i 'weekly|usage limit|limit reached|resets' skills/prompt-improver`
+     - `rg -n 'STUB_LIMIT_MODELS|RATE_LIMITED' skills/prompt-improver/scripts/smoke-test.sh`
+  3. Read in full only the functions those searches point at, and the cascade loop in `generate-prompt.sh`.
+  Questions to answer:
+  - Which `limit_detection` pattern, if any, matches a Claude weekly-limit message, and which of the three classifier functions returns true for it?
+  - What is the shipped `claude` entry in `model_fallback_chains`, and does the Bash fallback in `get_model_fallback_chain` agree with it?
+  - After an account-level hit on `claude`, how is the next CLI chosen (`preferred_backends`, `cascade_scan_order`, PATH check), and which model does `_model_for_backend` give it?
+  - What happens when the limit text arrives with exit 0?
+  - When every candidate is exhausted, what exact stdout prefix and exit code does the caller see?
+  - Which smoke case, if any, already exercises this path?
+</research>
+
+<task id="1" name="trace-weekly-limit-cascade">
+  <description>Trace the code path for a Claude weekly-limit failure from first invocation to final exit, and write it up as a numbered walkthrough with citations.</description>
+  <requirements>
+    - Present the walkthrough as numbered steps, each with a `file:line` reference:
+      1. Backend and model selection.
+      2. The `claude` invocation.
+      3. Limit classification.
+      4. The decision to cascade the model or switch CLI.
+      5. The fallback CLI and its model.
+      6. The final outcome.
+    - Quote the actual `limit_detection` patterns and the `claude` fallback chain from `runtime-defaults.json`. Paraphrase is not enough.
+    - State the jq and no-jq difference if the tables and the Bash fallbacks disagree.
+    - Give one worked scenario: host is `claude`, with `codex` and `gemini` on PATH and default settings. Give a second scenario where no other CLI is installed.
+    - List which keys a user can override in `settings.json` to change this behaviour.
+  </requirements>
+  <examples>
+    <example>
+      <input>`claude` prints "You've reached your weekly usage limit · resets Mon 9am" and exits 1</input>
+      <output>Step 3 names the pattern that matched (or states that none matched) and the classifier that returned true. Step 4 names whether the remaining `claude` chain is skipped.</output>
+      <reasoning>An account-level cap applies to every Claude model on that account, so trying the next Claude model wastes an attempt. The answer must show the code making this distinction. It must not be assumed.</reasoning>
+    </example>
+    <example>
+      <input>The same message, but `claude` exits 0</input>
+      <output>Show where stdout is sniffed on success, and confirm the run does not treat the limit text as a generated prompt.</output>
+      <reasoning>CLAUDE.md states limit messages can arrive with exit 0. This is the most likely place for a gap.</reasoning>
+    </example>
+    <example>
+      <input>A 429 or "overloaded" error on one model</input>
+      <output>Contrast this case: it is retryable, so the cascade moves to the next model in the `claude` chain.</output>
+      <reasoning>This shows the boundary between a retryable limit and an account-level limit, which is the point of the question.</reasoning>
+    </example>
+  </examples>
+  <verification>
+    - Every `file:line` cited resolves: check each with `sed -n '<line>p' <file>`.
+    - `rg -n -i 'weekly' skills/prompt-improver` was run, and its result (matches or none) is stated in the answer.
+    - `bash skills/prompt-improver/scripts/smoke-test.sh` exits 0, which shows the stubbed cascade groups pass on this tree.
+    - `git status --porcelain` prints nothing.
+  </verification>
+</task>
+
+<execution>
+  <constraints>
+    - Read only. Do not edit `lib/settings.sh`, `runtime-defaults.json`, or the smoke tests, even if a gap turns up. Report it under Found with the proposed pattern and a stub case for groups `[19]`–`[24]`.
+    - Describe what the code does, not what CLAUDE.md says it does. Where they differ, report the difference.
+    - Do not run the real `claude` CLI to trigger a limit. Use the stub harness or code reading.
+  </constraints>
+  <out-of-scope>
+    - The Jev fast path and the MCP server.
+    - Changing fallback chains or limit patterns.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If the code has no notion of a weekly limit distinct from other account limits, say so once and explain the general account-limit path instead. Do not invent a weekly-specific mechanism.
+  </escape>
+</execution>
+
+<check>
+  - Confirm no files were changed: `git status --porcelain` is empty.
+  - Re-check every cited line number against the file.
+  - Confirm each requirement in task 1 is answered: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed: none
+    Found: (misclassifications, jq vs no-jq drift, missing smoke coverage)
+    Unconfirmed: (anything inferred rather than read, with where you looked)
+</check>

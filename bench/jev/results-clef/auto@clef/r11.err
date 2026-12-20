@@ -1,0 +1,16 @@
+fast-path: jev L1 1821ms, prior cache, L1b 1086ms — triage=trivial cell=refactor.rename-move fit=true target=none multi=0.0118 clarity=1.833 risk=0.7682 complexity=1.8813
+fast-path: compiled refactor.rename-move: 28/50 items, 23 dropped by guards or slots; gaps=0 valid=true warnings=3
+fast-path: tier A: compiled from refactor.rename-move in 3406ms (L0 232ms, Jev 2973ms)
+PASS: task blocks found (1)
+PASS: all tasks have verification (1/1)
+PASS: check block present
+PASS: typecheck/static-analysis command found
+PASS: escape clause present
+PASS: done line present
+PASS: stops block present
+WARN: no <assumptions> block — list the gaps the request leaves open, each confirmed, default or ask
+WARN: spec runs tests but does not protect them — say tests may not be skipped, loosened or special-cased to get a pass
+PASS: check block re-reads changed files
+WARN: UI-related task missing visual verification requirement
+
+VALIDATION: PASS (3 warning(s))

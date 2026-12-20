@@ -1,0 +1,157 @@
+<context>
+  <project>Pure-Bash Agent Skill (no build step) under `skills/prompt-improver/`, plus `mcp/` (TypeScript Cloudflare Worker) and `site/` (Astro + shadcn/ui). The skill rewrites a coding request into an XML spec by running a separate coding CLI headlessly. CI runs on Ubuntu and macOS.</project>
+  <scope>Backend layer of the skill: `skills/prompt-improver/scripts/backends/*.sh`, `scripts/lib/backend-common.sh`, `scripts/lib/settings.sh`, `config/runtime-defaults.json`, `scripts/generate-prompt.sh`, the skill smoke test, `CHANGELOG.md`, and new docs under `docs/`.</scope>
+  <current-behavior>Adding a backend means editing many places: entries in `supported_backends`, `backend_commands`, `backend_model_flags`, `default_models`, `parent_process_patterns`, `backend_binaries` in `runtime-defaults.json`; the matching hardcoded Bash fallbacks in `lib/settings.sh` (jq is optional); a `scripts/backends/<name>.sh` built on `backend-common.sh`; and a stub symlink in smoke groups `[19+]`. Smoke groups `[9]`–`[11]` check that the JSON tables and the Bash fallbacks agree.</current-behavior>
+  <desired-behavior>Each backend is one self-describing plugin that the resolver discovers, so a new backend is added in one place. Existing backends (`claude`, `codex`, `grok`, `gemini`, and the multi-provider CLIs) resolve, cascade and classify limits exactly as before. A Zed backend exists as a plugin. Migration docs explain the change to users who override the runtime tables.</desired-behavior>
+  <conventions>
+    - jq is optional: every value a plugin declares must be readable with jq absent.
+    - Bash 3.2 compatible: no `mapfile`, no `${var,,}`, guard possibly-empty arrays with `${arr[@]+"${arr[@]}"}` under `set -u`.
+    - `lib/settings.sh` never assigns `SCRIPT_DIR`; it uses `_PI_*` names (smoke group `[2/8]`).
+    - Use `printf '%s\n'` and `grep … <<<"$VAR"`, never `echo "$VAR" | grep`; POSIX classes only (BSD grep on macOS).
+    - Model ids pass `pi_is_safe_model_id`; templates get `{model}` through `printf %q`.
+    - Generators stay read-only: disable tools or avoid auto-approval where the CLI allows it.
+    - `generate-prompt.sh` exit codes 0/1/2/3/4 and the `HOST_BOUNCE:` stdout prefixes are load-bearing.
+    - Runtime tables in `runtime-defaults.json` are user-overridable by design, through the four settings layers and `PROMPT_IMPROVER_*` env vars.
+    - Installable content lives only under `skills/prompt-improver/`; `plugins/prompt-improver/skills/prompt-improver` is a symlink to it.
+  </conventions>
+</context>
+
+<done>Every backend, including a new `zed` plugin, is loaded from a per-backend plugin, `bash tests/smoke-test.sh` exits 0 with and without jq on PATH, and `docs/migration/backend-plugins.md` tells a user with custom backend settings what to change.</done>
+
+<assumptions>
+  <assumption status="confirmed" category="scope">Three deliverables: the plugin refactor, a Zed backend, and migration docs (source: the request).</assumption>
+  <assumption status="confirmed" category="compatibility">jq-less operation, Bash 3.2, exit codes 0–4 and model/backend resolution order must survive the refactor (source: CLAUDE.md).</assumption>
+  <assumption status="ask" category="terminology">What should "a backend for Zed" do? Zed is an editor that hosts agents; whether it has a headless, read-only generation command is not established. Likely: (a) a generator backend that invokes a Zed headless command, if one exists, or (b) Zed detection as a host (env markers / parent process) so the skill runs inside Zed and bounces or uses another CLI.</assumption>
+  <assumption status="ask" category="scope">Should plugins load only from inside the skill, or also from a user directory such as `~/.config/prompt-improver/backends/`? Likely: in-skill only for now (no third-party code runs implicitly), or both with user plugins opt-in.</assumption>
+  <assumption status="default" category="compatibility">Existing settings keys (`backend_commands`, `backend_model_flags`, `default_models`, `backend_binaries`, `parent_process_patterns`, `supported_backends`, `host_env_markers`) keep working and override plugin defaults for at least one release, with no deprecation error. Reason: users' current settings files must not break on upgrade.</assumption>
+  <assumption status="default" category="ordering">Plugin discovery order is `supported_backends` when set, otherwise the plugin names sorted with `LC_ALL=C`. Reason: host detection and cascades walk backends in order, so the order must be deterministic.</assumption>
+  <assumption status="default" category="output-format">Migration docs live at `docs/migration/backend-plugins.md`, with a pointer from `CHANGELOG.md` and the contributor section of CLAUDE.md. Reason: `docs/` already holds long-form material and the root README stays short (AGENTS.md).</assumption>
+</assumptions>
+
+<research>
+  Look up before task 1, from the named source:
+  - Does Zed ship a CLI or agent mode that takes a prompt non-interactively, prints the answer to stdout, and can run without tool use or edit approval? Which binary name, flags, model flag, and exit codes? (source: zed.dev docs and the zed-industries/zed release notes)
+  - What environment variables or process names identify a session running inside Zed's agent panel or terminal? (source: zed.dev docs, Agent Client Protocol docs)
+  Explore the codebase, in this order, stopping once the target files are known:
+  - CLAUDE.md and AGENTS.md (already summarised above).
+  - Read `scripts/lib/backend-common.sh`, `scripts/backends/grok.sh`, one multi-provider backend script, `config/runtime-defaults.json`, and the functions in `scripts/lib/settings.sh` that read `supported_backends`, `backend_commands`, `backend_model_flags`, `default_models`, `backend_binaries`, `parent_process_patterns`, `host_env_markers`.
+  - `rg -n 'supported_backends|backend_binaries|_PI_BUILTIN_DEFAULT_MODELS_|_model_for_backend|backend_invocation' skills/prompt-improver` for every call site.
+  - Read smoke groups `[9]`–`[11]` and `[19]`–`[24]` in `skills/prompt-improver/scripts/smoke-test.sh`.
+  Record the Zed findings with source URLs and the date checked in TASKS.md before task 1 starts.
+</research>
+
+<task id="1" name="design-plugin-contract">
+  <description>Write the plugin contract and an inventory of every place a backend is currently declared, before changing code.</description>
+  <approach>
+    Commit before editing:
+    - One directory per backend: `scripts/backends/<name>/plugin.sh` (metadata as plain `PI_PLUGIN_*` variable assignments: binaries, default model, model flag, command template, parent-process patterns, env markers, family chain flag, `hang_ok`) and `scripts/backends/<name>/invoke.sh` (today's backend script body, still built on `backend-common.sh`).
+    - Metadata is a sourceable Bash file, not JSON. Rejected: a JSON manifest per plugin, because jq is optional and every JSON value would need a second hardcoded Bash fallback, which is the duplication this refactor removes.
+    - Precedence: plugin metadata is the built-in default layer; `runtime-defaults.json` and the settings layers and env overrides still win over it.
+    - The model alias, fallback-chain and family-inference tables stay where they are. They describe model families, not CLIs.
+  </approach>
+  <requirements>
+    - Inventory every backend declaration site (JSON key, Bash fallback, `case` branch, smoke stub) in TASKS.md with file:line.
+    - Write the contract to `docs/backend-plugins.md`: required and optional variables, the invoke interface (arguments, stdin, exit codes, `pi_finish` usage), and how plugin values merge with settings.
+    - Plugin files are sourced in a subshell or with names prefixed `PI_PLUGIN_`, so loading one plugin cannot leak values into the next.
+  </requirements>
+  <verification>
+    - `test -f docs/backend-plugins.md` exits 0.
+    - Every row of the TASKS.md inventory names a file:line that `rg -n` confirms exists.
+  </verification>
+</task>
+
+<task id="2" name="migrate-existing-backends" depends-on="1">
+  <description>Move every existing backend into the plugin layout and make `lib/settings.sh` and `generate-prompt.sh` read backend facts from plugins.</description>
+  <acceptance_criteria>
+    - WHEN a plugin directory `scripts/backends/<name>/` exists with a valid `plugin.sh`, the resolver SHALL list `<name>` as a supported backend without any edit to `runtime-defaults.json` or `lib/settings.sh`.
+    - WHEN a user settings file sets `backend_commands.<name>` or `default_models.<name>`, the resolver SHALL use the user value over the plugin value.
+    - WHILE jq is absent from PATH, the resolver SHALL resolve every shipped backend to the same binary, default model and model flag as with jq present.
+    - IF a `plugin.sh` is missing a required variable, THEN `generate-prompt.sh` SHALL skip that backend and print one line naming the plugin and the variable to stderr, and continue resolving the rest.
+    - WHEN smoke groups `[19]`–`[24]` run against stub CLIs, `generate-prompt.sh` SHALL return the same exit code and `HOST_BOUNCE:` prefix per case as before the refactor.
+  </acceptance_criteria>
+  <requirements>
+    - Remove the duplicated per-backend Bash fallbacks in `lib/settings.sh` that the plugins now supply; keep the model-family fallbacks.
+    - Preserve `backend_invocation` modes `scripts`, `commands`, `auto`; `scripts` now runs `scripts/backends/<name>/invoke.sh`.
+    - Preserve grok's `hang_ok=true` behaviour and the account-limit vs retryable-limit classification, including limit text arriving with exit 0.
+    - Update smoke groups `[9]`–`[11]` to check plugin metadata against any remaining JSON defaults, and add a group that loads every plugin with jq absent.
+  </requirements>
+  <verification>
+    - `bash skills/prompt-improver/scripts/smoke-test.sh` exits 0.
+    - `bash tests/smoke-test.sh` exits 0.
+    - `for f in skills/prompt-improver/scripts/backends/*/*.sh; do bash -n "$f" || echo "FAIL $f"; done` prints nothing.
+    - `rg -n 'SCRIPT_DIR=' skills/prompt-improver/scripts/lib/settings.sh` returns no match.
+  </verification>
+</task>
+
+<task id="3" name="zed-backend" depends-on="2">
+  <description>Add Zed as a plugin, in the form the user chose for the Zed question in assumptions.</description>
+  <acceptance_criteria>
+    - WHERE Zed provides a headless read-only command, `generate-prompt.sh --backend zed` with a stub `zed` binary on PATH SHALL exit 0 and print the stub's XML to stdout.
+    - WHEN the stub `zed` prints a rate-limit message, `generate-prompt.sh` SHALL classify it the same way as the other multi-provider CLIs and move to the next `preferred_backends` entry.
+    - WHEN the session's env markers or parent process match Zed and no generator CLI is installed, `generate-prompt.sh` SHALL exit 3 with stdout beginning `HOST_BOUNCE:NO_HEADLESS`.
+  </acceptance_criteria>
+  <requirements>
+    - Built only from `plugin.sh` + `invoke.sh` using `backend-common.sh`; no edits to `lib/settings.sh` should be needed. If one is, record it in TASKS.md as a gap in the contract and fix the contract.
+    - Zed is a multi-provider host: it tries the requested model, then its own default, never another family's chain.
+    - Add a `zed` stub symlink and cases in smoke groups `[19]`–`[24]`.
+  </requirements>
+  <verification>
+    - `bash skills/prompt-improver/scripts/smoke-test.sh` exits 0 and its output names the zed cases.
+    - `test -L` on the new zed stub symlink exits 0.
+  </verification>
+</task>
+
+<task id="4" name="migration-docs" depends-on="2,3">
+  <description>Write the migration guide and update the changelog and contributor notes.</description>
+  <requirements>
+    - `docs/migration/backend-plugins.md` covers: what changed; which settings keys still work and which are now plugin defaults; a before/after for adding a custom backend; a before/after for overriding an existing backend's command template; how to verify with `bash scripts/generate-prompt.sh --mode plan --skip-validate`.
+    - Every example settings snippet is valid JSON (keys starting with `//` allowed as comments).
+    - `CHANGELOG.md` gets one entry linking the guide.
+    - CLAUDE.md's "A new backend generally needs…" paragraph is rewritten to the plugin steps.
+  </requirements>
+  <verification>
+    - `test -f docs/migration/backend-plugins.md` exits 0.
+    - Extract each ```json block from the guide and pipe it to `jq empty`; every block exits 0.
+    - `rg -n 'backend-plugins' CHANGELOG.md CLAUDE.md` matches in both files.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: 1 → 2 → 3 → 4. Keep the checklist and the backend inventory in TASKS.md, tick items as they land, and keep failed commands with their output there. If you use subagents for the inventory, check each cited file:line before accepting it.</strategy>
+  <constraints>
+    - Run the smoke suite once before any edit and save its output to TASKS.md, so behaviour drift after the refactor is visible.
+    - Do not change `generate-prompt.sh` exit codes, `HOST_BOUNCE:` strings, the model cascade, or the order in the CLAUDE.md "Backend/model resolution" list.
+    - Do not add a plugin loader that reads arbitrary paths from settings or env without the user's answer on plugin location; sourcing a file runs code.
+    - Tests check correctness: implement the general logic, and do not delete, skip or loosen existing smoke assertions to get a pass. If a test is wrong, report it instead of changing it.
+    - Keep `mcp/` unchanged; it does not serve backends. Run its tests only to confirm no drift.
+  </constraints>
+  <out-of-scope>
+    - Changing model aliases, family fallback chains, or limit-detection patterns.
+    - The Jev fast path under `compile/`.
+    - Any change to `references/` or `SKILL.md` content beyond a backend-list mention.
+  </out-of-scope>
+  <stops>
+    - Stop before task 3 until the user answers the two `ask` items, unless they were answered when this plan was approved.
+    - Otherwise, if a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If research shows Zed has no headless, read-only generation command, say so once, implement Zed as host detection only (env markers and parent process patterns, so the run bounces with exit 3), and continue with the docs. Do not wrap the Zed GUI or an interactive agent session to fake a headless backend.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read every changed and new file; confirm no placeholders, empty functions, or TODO plugins.
+  - Run `bash skills/prompt-improver/scripts/smoke-test.sh` and `bash tests/smoke-test.sh`.
+  - Run `cd mcp && npm ci && npm run typecheck && npm test` to confirm no drift.
+  - Compare the smoke output with the pre-refactor run saved in TASKS.md, case by case.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails. Fix those and re-run the commands above.
+  - Report status for each requirement: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed: (include where you looked for Zed's headless interface)
+</check>

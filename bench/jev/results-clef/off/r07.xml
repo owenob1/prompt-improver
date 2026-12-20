@@ -1,0 +1,112 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill under `skills/prompt-improver/`, plus `mcp/` (TypeScript Cloudflare Worker serving the skill over MCP) and `site/` (Astro + shadcn/ui info page served by that Worker at `/`).</project>
+  <scope>Unknown. The project context names no "reports page", and none of `skills/`, `mcp/` or `site/` is described as having one. Locate it first (see research). The likely candidates are `site/` (Astro pages) or a report view under `bench/` (`bench/report.sh`, `bench/jev/report.sh`).</scope>
+  <conventions>
+    - `mcp/` is generated from the skill: `mcp/src/generated/pack.ts` is built by `mcp/scripts/pack.mjs`. Do not hand-edit generated files.
+    - Bash scripts support Bash 3.2: no `mapfile`, no `${var,,}`, and use `${arr[@]+"${arr[@]}"}` for possibly-empty arrays under `set -u`. Use `printf '%s\n'`, not `echo "$user_text"`, and use POSIX grep classes only.
+    - Update `CHANGELOG.md` for user-facing changes.
+  </conventions>
+  <desired-behavior>A user on the reports page can download the report's data as a CSV file.</desired-behavior>
+</context>
+
+<done>The reports page has an export control that downloads an RFC 4180 CSV of the report rows, and the checks for the touched package exit 0 (`bash tests/smoke-test.sh`, plus `cd mcp && npm run typecheck && npm test` if `mcp/` changed).</done>
+
+<assumptions>
+  <assumption status="ask" category="scope">Which page is "the reports page"? None is named in the project context. Likely: a page under `site/`, or the benchmark report produced by `bench/report.sh` / `bench/jev/report.sh`.</assumption>
+  <assumption status="ask" category="collection-semantics">Should the export contain only the rows currently shown (after filters, sort and pagination), or every row in the report? Likely: the filtered rows across all pages, or the full unfiltered dataset.</assumption>
+  <assumption status="default" category="output-format">The output is RFC 4180: comma separator, CRLF line endings, UTF-8 with a BOM so Excel detects the encoding, a header row using the visible column labels, and fields quoted when they contain a comma, double quote, CR or LF, with inner quotes doubled. Reason: this opens correctly in Excel, Numbers and Sheets.</assumption>
+  <assumption status="default" category="ordering">Rows and columns follow the page's current sort and column order. Reason: the file should match what the user sees.</assumption>
+  <assumption status="default" category="failure-handling">A cell whose first character is `=`, `+`, `-`, `@`, a tab or CR gets a leading `'`. Reason: this prevents CSV formula injection when the file is opened in a spreadsheet.</assumption>
+  <assumption status="default" category="terminology">The filename is `report-YYYY-MM-DD.csv` (local date). An empty report exports the header row only, and nulls export as empty fields. Reason: these are predictable and easy to diff.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase in this order, and stop once the target files are known:
+  - Read `CLAUDE.md` and `AGENTS.md` (tier 1).
+  - Run one batch of targeted searches, for example `rg -il "report" site/ bench/ mcp/src` and `rg -l "table|<Table" site/src`, to find the reports page and where its row data comes from.
+  - If the page is in `site/`, read `site/package.json` for its build and typecheck scripts and use those exact commands in verification.
+  Record the target file paths and the data source before task 1 starts.
+</research>
+
+<task id="1" name="csv-serializer">
+  <description>Add a pure function that turns report rows and column definitions into a CSV string, in the language of the page's codebase.</description>
+  <approach>
+    Commit before editing:
+    - Write a small hand-rolled serializer with no new dependency. A CSV library is not needed for writing one table.
+    - Put it beside the page's existing utilities, in the directory research finds. It must not live inside the page component.
+  </approach>
+  <acceptance_criteria>
+    - WHEN given columns `["Name","Score"]` and rows `[["a,b", 1], ["say \"hi\"", null]]`, the serializer SHALL return `\uFEFFName,Score\r\n"a,b",1\r\n"say ""hi""",\r\n`.
+    - WHEN a cell value begins with `=`, the serializer SHALL emit it prefixed with `'`.
+    - WHEN given zero rows, the serializer SHALL return the BOM and header line only.
+  </acceptance_criteria>
+  <examples>
+    <example>
+      <input>cell `Total, net`</input>
+      <output>`"Total, net"`</output>
+      <reasoning>The comma would split the field, so the field is quoted.</reasoning>
+    </example>
+    <example>
+      <input>cell `=HYPERLINK("x")`</input>
+      <output>`"'=HYPERLINK(""x"")"`</output>
+      <reasoning>The injection guard is applied first. The field is then quoted because it contains double quotes, which are doubled.</reasoning>
+    </example>
+    <example>
+      <input>cell `-3.5` from a numeric column</input>
+      <output>`-3.5`</output>
+      <reasoning>Edge case: a real number is not a formula. Apply the guard only to string-typed values, so negative numbers stay numeric.</reasoning>
+    </example>
+  </examples>
+  <verification>
+    - Add unit tests covering each acceptance criterion and each example. Run them with the package's test command found in research, and confirm exit 0.
+  </verification>
+</task>
+
+<task id="2" name="export-control" depends-on="1">
+  <description>Add an "Export CSV" button to the reports page. It serializes the rows chosen by the scope answer and triggers a download.</description>
+  <acceptance_criteria>
+    - WHEN the user clicks "Export CSV", the page SHALL download `report-YYYY-MM-DD.csv` whose rows match the agreed scope and the on-page sort.
+    - IF the report has no rows, THEN the page SHALL still download a file containing the header only.
+    - The button SHALL be keyboard-focusable and have an accessible name of "Export CSV".
+  </acceptance_criteria>
+  <references>
+    - Use the page's existing button component. In `site/`, that is the shadcn/ui `Button`.
+  </references>
+  <verification>
+    - Run the page's build command from research and confirm exit 0.
+    - With Playwright, open the page, click "Export CSV", and confirm the download's filename and first line.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Run sequentially: research, then task 1, then task 2.</strategy>
+  <constraints>
+    - Do not add a CSV dependency, and do not change how the page fetches or filters its data.
+    - Do not hand-edit `mcp/src/generated/`. Regenerate with `mcp/scripts/pack.mjs` if the change touches served files.
+    - Tests check correctness. Implement the general logic, and do not delete, skip or loosen existing assertions to get a pass. If a test is wrong, report it instead of changing it.
+  </constraints>
+  <out-of-scope>
+    - Other formats (XLSX, JSON, PDF), scheduled or emailed exports, and server-side export endpoints.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If research finds no reports page in this repository, say so once, list the closest candidates with their paths, and stop before creating a page. Do not invent a reports page to attach the export to.
+  </escape>
+</execution>
+
+<check>
+  - Re-read every changed file and confirm there are no placeholders, empty handlers or type escapes.
+  - Run `bash tests/smoke-test.sh`. If `mcp/` changed, also run `cd mcp && npm run typecheck && npm test`. Run the `site/` build if `site/` changed.
+  - Confirm `CHANGELOG.md` has an entry for the export.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, and how to show it fails.
+  - Report status for each acceptance criterion: done, partial or skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

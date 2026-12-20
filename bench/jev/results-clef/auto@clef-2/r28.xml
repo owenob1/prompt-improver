@@ -1,0 +1,87 @@
+<context>
+  <project>Monorepo-free repository: a pure-Bash Agent Skill, `mcp/` (TypeScript Cloudflare Worker serving the skill over MCP), and `site/` (Astro + shadcn/ui info page that the worker serves at `/`).</project>
+  <scope>`site/` only. Candidate files: `site/src/components/SetupTabs.tsx` and `site/src/components/KeyList.astro`. The page the request calls "settings" is not named in the context. Confirm it in research.</scope>
+  <conventions>CLAUDE.md: `mcp/` is generated from the skill and must not be edited by hand for this task. Update `CHANGELOG.md` for user-facing changes. Tools on PATH include node, npm and playwright.</conventions>
+  <current-behavior>The settings page does not work on mobile. The exact symptoms are unknown.</current-behavior>
+  <desired-behavior>At phone widths, the page shows all content without horizontal scrolling, and every control can be used by touch.</desired-behavior>
+</context>
+
+<done>At 375px and 414px wide, the settings page has no horizontal overflow, and its tabs, key list and copy actions work. The 768px and 1280px layouts are unchanged, and the site build and typecheck exit 0.</done>
+
+<assumptions>
+  <assumption status="ask" category="terminology">Which page is the "settings page"? Likely: the setup/configuration section of the `site/` info page (SetupTabs + KeyList), or a separate route under `site/src/pages/`.</assumption>
+  <assumption status="default" category="ranges">Target widths: 320px, 375px and 414px for mobile, 768px for tablet, and 1280px for desktop. Reason: these are common device widths, and 320px catches the worst case.</assumption>
+  <assumption status="default" category="scope">Only layout and responsive styling change. Copy, content and tab behavior stay the same. Reason: the request is about mobile usability, not a redesign.</assumption>
+  <assumption status="default" category="failure-handling">Long unbreakable strings (keys, commands, URLs) wrap or scroll inside their own container, never the page. Reason: these are the usual cause of mobile overflow on setup pages.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase (tier 1, then one batch of targeted reads):
+  - Read `site/package.json` for the real dev, build and typecheck scripts. Use those scripts, not the ones guessed in this spec.
+  - Read `site/src/pages/` and the layout it uses. Identify the settings page and every component it renders.
+  - Read `site/src/components/SetupTabs.tsx` and `site/src/components/KeyList.astro`. Note fixed widths, `whitespace-nowrap`, `<pre>` blocks, tables and tab lists that do not wrap or scroll.
+  - Check the head of the base layout for `<meta name="viewport" content="width=device-width, initial-scale=1">`.
+</research>
+
+<task id="1" name="reproduce-mobile-issues">
+  <description>Record what breaks on mobile before changing anything.</description>
+  <requirements>
+    - Serve the site locally with its dev or preview script. Use Playwright to screenshot the settings page at 320, 375, 414, 768 and 1280px.
+    - At each width, record `document.documentElement.scrollWidth` against `innerWidth`. Also note which elements are wider than the viewport.
+  </requirements>
+  <verification>
+    - Five baseline screenshots exist, and the list of overflowing elements is written down. This list is the fix list for task 2.
+  </verification>
+</task>
+
+<task id="2" name="responsive-fixes" depends-on="1">
+  <description>Fix each issue from task 1 using the site's existing Tailwind/shadcn responsive utilities.</description>
+  <acceptance_criteria>
+    - WHEN the page loads at 320px, 375px or 414px, the page SHALL have `scrollWidth` equal to `innerWidth`.
+    - WHEN SetupTabs renders at 375px, the tab list SHALL show every tab either by wrapping or by scrolling horizontally inside the tab list, and each tab SHALL be at least 44px tall.
+    - WHEN a key, command or URL is longer than the viewport, its own container SHALL scroll or wrap, and any copy button SHALL remain visible and clickable.
+    - WHEN the page loads at 768px or 1280px, the layout SHALL match the task 1 baseline screenshots.
+  </acceptance_criteria>
+  <approach>
+    Commit before editing:
+    - Use mobile-first Tailwind classes on the existing components (`flex-wrap`, `overflow-x-auto` on code and tab containers, `min-w-0`, `break-all` for keys). Do not add JS width detection or a separate mobile component, because duplicated markup drifts.
+  </approach>
+  <verification>
+    - Re-run the task 1 Playwright script. At 320, 375 and 414px, `scrollWidth === innerWidth`. Inspect the new screenshots at all five widths.
+    - Run the site's typecheck and build scripts from `site/package.json`, then run `npx wrangler deploy --dry-run --outdir dist`. Each one exits 0.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential. Task 2 depends on the overflow list from task 1.</strategy>
+  <constraints>
+    - Do not edit `mcp/src/generated/`, the skill under `skills/prompt-improver/`, or the worker routing. This change is limited to `site/` styling plus `CHANGELOG.md`.
+    - Keep the desktop layout as it is, and check it against the baseline screenshots rather than from memory.
+    - Use existing dependencies only. No new UI or CSS libraries.
+  </constraints>
+  <out-of-scope>
+    - Content or copy changes, theming, and new settings features.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If no settings page exists in `site/`, say so once, apply the fixes to the setup section rendered by SetupTabs and KeyList, and continue. Do not create a new page.
+  </escape>
+</execution>
+
+<check>
+  - Re-read every changed file. Confirm there are no placeholders and no leftover debug borders.
+  - Run the site typecheck, the site build, `npx wrangler deploy --dry-run --outdir dist`, and `bash tests/smoke-test.sh`.
+  - Compare the before and after screenshots at all five widths.
+  - Confirm that `CHANGELOG.md` has an entry.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, and how to show it fails.
+  - Report status for each acceptance criterion: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

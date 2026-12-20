@@ -1,0 +1,118 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill under skills/prompt-improver/, a TypeScript Cloudflare Worker in mcp/ that serves the skill over MCP, and an Astro + shadcn/ui info page in site/. Bench tooling lives in bench/ (bench/run.sh, bench/report.sh, bench/jev/report.sh).</project>
+  <scope>The code that runs "the dashboard query". The project context does not name a dashboard, so the executor must locate it before changing anything (see research).</scope>
+  <conventions>
+    - Bash 3.2 (macOS) and BSD grep compatibility: no mapfile, no ${var,,}, no `${arr[@]}` on possibly-empty arrays under set -u, POSIX classes only (no \s, \b, BRE \|).
+    - Never `echo "$VAR" | grep`; use `grep … <<<"$VAR"` and `printf '%s\n'`. Do not pipe large strings into an early-exiting `grep -q` under pipefail.
+    - jq is optional: any jq lookup in lib/settings.sh keeps its hardcoded Bash fallback.
+    - mcp/src/validate.ts and mcp/src/assemble.ts are line-for-line ports of the Bash scripts; change both sides together.
+    - Update CHANGELOG.md for user-facing changes.
+  </conventions>
+  <current-behavior>The dashboard query takes 8 seconds (source: the request).</current-behavior>
+  <desired-behavior>The same query returns identical results in measurably less time.</desired-behavior>
+</context>
+
+<done>The dashboard query returns byte-identical output to the unchanged version, its median wall-clock time over 3 runs is lower than the 8-second baseline with before/after numbers reported, and `bash tests/smoke-test.sh` exits 0.</done>
+
+<assumptions>
+  <assumption status="confirmed" category="current-state">The query currently takes 8 seconds (source: the request).</assumption>
+  <assumption status="ask" category="terminology">Which "dashboard query" is meant? Nothing in this repo's context is named a dashboard. Likely: a report built by bench/report.sh or bench/jev/report.sh, or a query in another project the user is thinking of.</assumption>
+  <assumption status="default" category="ranges">No target time was given: the goal is the largest measured reduction that keeps output identical, reported as before/after medians. Reason: a fixed target without a profile would be a guess.</assumption>
+  <assumption status="default" category="scope">Output, ordering, exit codes, error messages and the interface stay exactly as they are. Reason: callers and smoke tests depend on them.</assumption>
+  <assumption status="default" category="ordering">The benchmark runs on the same machine with the same input as the baseline. Reason: run-to-run comparisons across machines are meaningless.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase, cheapest first, and stop as soon as the query is found:
+  - Read CLAUDE.md and AGENTS.md (already summarised above) for any mention of a dashboard or report.
+  - One batch of targeted searches: `rg -n -i 'dashboard' --glob '!node_modules'` and `rg -n -i 'query' bench/ mcp/src/ site/src/`.
+  - If exactly one candidate turns up, confirm it by running it once and timing it (`time <command>`); if it runs in roughly 8 seconds, treat it as the target.
+  - If no candidate or several plausible ones turn up, stop and ask the user which one (this is the open `ask` above).
+  Record the target file, the exact command that runs the query, and the input used, before task 1 starts.
+</research>
+
+<task id="1" name="baseline-and-profile">
+  <description>Capture reference behaviour and a timing baseline from the unchanged code, then profile to find where the 8 seconds goes.</description>
+  <requirements>
+    - Create a `git worktree` of HEAD for the unchanged version.
+    - Fix one benchmark command and input; run it at least 3 times on the unchanged version and record the median wall-clock time and the exact command.
+    - Capture stdout, stderr, exit code and any files written into before/, for the benchmark input and for edge cases: empty input, a single item, invalid input.
+    - Profile (for Bash: `bash -x` with PS4 timestamps or `time` around each stage; for TypeScript: timing around each step) and list the steps that account for most of the cost, each with its measured share.
+  </requirements>
+  <verification>
+    - `ls before/` shows one capture set per input (benchmark, empty, single, invalid)
+    - The profile lists each costly step with a measured share that sums to roughly the total time
+  </verification>
+</task>
+
+<task id="2" name="optimise-measured-hotspots" depends-on="1">
+  <description>Reduce the cost of the largest measured contributors without changing behaviour.</description>
+  <acceptance_criteria>
+    - WHEN the changed query runs on each captured input, the output in after/ SHALL match before/ so that `diff -r before/ after/` prints nothing.
+    - WHEN the benchmark command runs 3 times on each version, the changed version SHALL have a lower median wall-clock time than the unchanged one.
+    - IF the query receives invalid or missing input, THEN it SHALL return the same exit code and error message as the unchanged version.
+    - The query SHALL read the same environment variables and keep the same command-line interface and return values.
+  </acceptance_criteria>
+  <approach>
+    Commit before editing:
+    - Change the largest measured contributor first, re-run the benchmark and the diff after each change, and keep each change a separate revertible commit-sized step.
+    - Stop when the next candidate change would alter output, ordering or errors, rather than trading behaviour for speed.
+  </approach>
+  <requirements>
+    - Touch only code the profile shows as a cost.
+    - Add no new runtime dependency unless the project already uses it elsewhere.
+    - If the change lands in a script that has an mcp/src port, change both and keep them in step.
+  </requirements>
+  <verification>
+    - Re-capture all inputs into after/ and run `diff -r before/ after/` — prints nothing
+    - Run the benchmark 3 times on each version and compare medians
+    - Run `bash tests/smoke-test.sh` — exits 0
+    - If any file under mcp/ changed: `cd mcp && npm run typecheck && npm test` — both exit 0
+  </verification>
+</task>
+
+<task id="3" name="changelog" depends-on="2">
+  <description>Record the improvement in CHANGELOG.md.</description>
+  <requirements>
+    - One entry naming the query, the before and after medians, and the input and command they were measured with.
+  </requirements>
+  <verification>
+    - `git diff CHANGELOG.md` shows the new entry with both numbers
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: research, then task 1, 2, 3. Task 2 depends on the profile from task 1.</strategy>
+  <constraints>
+    - Do not remove edge-case handling, error checks or input validation to gain speed.
+    - Keep Bash 3.2 and BSD grep compatibility in any changed script; smoke group [1/8] runs `bash -n` and CI runs macOS.
+    - Tests check correctness: implement the general logic, and do not delete, skip or loosen existing assertions to get a pass; if a test is wrong, report it instead of changing it.
+  </constraints>
+  <out-of-scope>
+    - Renaming, reformatting or restructuring code the profile does not show as a cost.
+    - Changes to the generator prompts under references/ or SKILL.md.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user (the query cannot be identified, or a representative benchmark input needs production data or credentials), or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If the only changes that cut the time would alter output, ordering, errors or the interface, name that once, present them with their measured gains, and do not apply them. If run-to-run variation is larger than the measured gain, report the gain as not measurable instead of claiming it. Do not invent a workaround.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read every changed file — no placeholders, debug timing left in, or disabled checks
+  - Run `diff -r before/ after/` — prints nothing
+  - Run `bash tests/smoke-test.sh`
+  - If mcp/ changed: run `cd mcp && npm run typecheck && npm test`
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails. Fix those and re-run the commands above.
+  - Report status for each requirement: done / partial / skipped, with the before and after medians and the benchmark command
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed: (include where you looked for the dashboard query)
+</check>

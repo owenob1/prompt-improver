@@ -1,0 +1,104 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill under skills/prompt-improver/, plus mcp/ (a TypeScript Cloudflare Worker that serves the skill's rules over MCP; stateless, calls no model) and site/ (the Astro + shadcn/ui info page that Worker serves at /). CI runs on GitHub Actions.</project>
+  <scope>Phase 1 of 3: audit and design only. Find where user accounts, password login and sessions live, research the providers, and write a plan. No auth code is written in this phase.</scope>
+  <phase>Phase 1 of 3: Audit, research and design</phase>
+  <current-behavior>The repository context shows no user store, password login, session table or admin area. CLAUDE.md states the MCP server is stateless and site/ is a static info page.</current-behavior>
+  <desired-behavior>Users sign in with Google or GitHub. Existing password users keep their accounts after migration. Admins can view and revoke sessions from an admin page.</desired-behavior>
+</context>
+
+<done>docs/plans/oauth-sessions-plan.md exists, names the codebase that owns user accounts with file evidence, pins provider facts with source URLs and dates, and gives EARS acceptance criteria for Phases 2 and 3; git status shows no other changed files.</done>
+
+<assumptions>
+  <assumption status="confirmed">mcp/ is stateless and calls no model; site/ is a static page served by that Worker (source: CLAUDE.md).</assumption>
+  <assumption status="ask" category="scope">Which application holds the existing password users? This repo shows no user store. Likely: a separate application repository, or new accounts added to the mcp/ Worker (which would end its stateless design).</assumption>
+  <assumption status="ask" category="atomicity">How do password users migrate? Likely: link the OAuth identity to the existing account by verified email and keep password login during a transition, or require OAuth and disable passwords after a cutoff date.</assumption>
+  <assumption status="default" category="failure-handling">Link an OAuth identity to an existing account only when the provider reports the email as verified; otherwise create no link and show a message. Reason: linking on an unverified email allows account takeover.</assumption>
+  <assumption status="default" category="terminology">"Admin" means a role flag on the user record; the admin page lists active sessions (user, provider, created, last seen, IP, user agent) and revokes one session or all sessions for a user. Reason: smallest model that covers "manage sessions".</assumption>
+  <assumption status="default" category="atomicity">Sessions are stored server-side so revocation takes effect on the next request. Reason: stateless signed tokens cannot be revoked before expiry without a deny list.</assumption>
+</assumptions>
+
+<research>
+  Look up before task 2, from the named source:
+  - Google sign-in with OpenID Connect: authorization code flow with PKCE, required scopes, the email_verified claim, and ID token validation (source: Google Identity OpenID Connect docs).
+  - GitHub OAuth apps vs GitHub Apps for user login, required scopes, and how to read verified emails from GET /user/emails (source: GitHub Docs, authorizing OAuth apps and REST users/emails).
+  - If the owner is the mcp/ Worker: the storage options for server-side sessions on Workers (D1, KV, Durable Objects) and their consistency for revocation (source: Cloudflare Workers docs).
+  - Current guidance on session cookie flags, rotation on login, and state/nonce handling (source: OWASP Session Management and OAuth 2.0 cheat sheets).
+  Explore the codebase (one batch of targeted searches, stop once the owner is known):
+  - Read CLAUDE.md, AGENTS.md, mcp/src/server.ts.
+  - rg -n -i "password|bcrypt|argon2|scrypt|session|login|oauth" mcp site --glob '!node_modules' --glob '!dist'
+  Record each finding with the date checked and source URL in the plan before task 3 starts.
+</research>
+
+<task id="1" name="locate-auth-owner">
+  <description>Establish with file evidence whether this repository contains user accounts, password login or sessions.</description>
+  <requirements>
+    - List every file that stores users, hashes passwords or issues sessions, with line numbers.
+    - If none exist, state that the request targets another codebase or a new accounts feature, and record it as Blocked on me.
+  </requirements>
+  <verification>
+    - rg -n -i "password|bcrypt|argon2|session" mcp site --glob '!node_modules' --glob '!dist' (output quoted in the plan, or "no matches" recorded)
+  </verification>
+  <risk_level>low</risk_level>
+</task>
+
+<task id="2" name="research-providers" depends-on="1">
+  <description>Answer every research question and pin the facts the design depends on.</description>
+  <requirements>
+    - Each provider fact carries a source URL and the date checked.
+    - Name the session store chosen for the owning codebase and the rejected alternative.
+  </requirements>
+  <verification>
+    - grep -c "https://" docs/plans/oauth-sessions-plan.md (at least 4)
+  </verification>
+  <risk_level>low</risk_level>
+</task>
+
+<task id="3" name="write-plan" depends-on="2">
+  <description>Write docs/plans/oauth-sessions-plan.md covering Phase 2 (OAuth login + account migration) and Phase 3 (admin session page).</description>
+  <requirements>
+    - Data model: users, identities (provider, provider_user_id, email, verified), sessions, admin role.
+    - Migration: the chosen linking rule, what happens to password hashes, rollback path, and a dry-run count of accounts that would link vs not.
+    - EARS acceptance criteria, including: WHEN a Google user with a verified email matching an existing password account signs in, the system SHALL link the identity and log into that account; IF the provider email is unverified, THEN the system SHALL refuse to link and show a message; WHEN an admin revokes a session, the next request with that session SHALL receive 401; IF a non-admin requests the admin page, THEN the system SHALL return 403.
+    - Each phase lists its typecheck and test commands (for mcp/: npm run typecheck, npm test).
+  </requirements>
+  <verification>
+    - test -f docs/plans/oauth-sessions-plan.md
+    - grep -c "SHALL" docs/plans/oauth-sessions-plan.md (at least 6)
+  </verification>
+  <risk_level>medium</risk_level>
+</task>
+
+<execution>
+  <strategy>Sequential: 1, then 2, then 3. Present the plan for review before Phase 2 is generated.</strategy>
+  <constraints>
+    - Do not write auth, migration or admin code in this phase; the owner and migration rule are still open.
+    - Do not commit OAuth client IDs, secrets or test credentials; the plan names environment variables or Worker secrets only.
+    - If accounts would go into mcp/, record in the plan that this ends the "stateless, calls no model" design in CLAUDE.md and needs the user's approval.
+    - Leave skills/prompt-improver/, the plugins/ symlink and the generated mcp/src/generated/pack.ts untouched.
+  </constraints>
+  <out-of-scope>
+    - Providers other than Google and GitHub; MFA; password reset flows; account deletion.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If task 1 finds no user store in this repository, name that once, complete tasks 2 and 3 as a design for the codebase the user names (or for a new accounts service, marked unconfirmed), and do not invent a password table to migrate.
+  </escape>
+  <next-phase>Phase 2: OAuth login and password-user migration. Phase 3: admin session page.</next-phase>
+</execution>
+
+<check>
+  - Re-read docs/plans/oauth-sessions-plan.md; confirm no placeholders and every research question has an answer with a source.
+  - Run git status --porcelain and confirm the plan file is the only change.
+  - Run cd mcp && npm run typecheck && npm test to confirm nothing broke.
+  - Review the diff for merge-blocking problems only: file, line, why it is wrong, how to show it fails.
+  - Report status for each original requirement (OAuth Google, OAuth GitHub, migration, admin sessions): planned / blocked.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

@@ -1,0 +1,145 @@
+<context>
+  <project>Pure-Bash Agent Skill under `skills/prompt-improver/` (no build step), plus `mcp/` (TypeScript Cloudflare Worker) and `site/` (Astro + shadcn/ui). CI is GitHub Actions in `.github/workflows/ci.yml`; CI runs on Ubuntu and macOS.</project>
+  <scope>`.github/workflows/ci.yml`, a new root `.shellcheckrc`, every git-tracked `*.sh` file (mainly `skills/prompt-improver/scripts/**`, `tests/`, `bench/`), `CHANGELOG.md`, and the CLAUDE.md line "There is no typecheck, formatter, or linter".</scope>
+  <conventions>
+    - Bash 3.2 (macOS) is supported: no `mapfile`/`readarray`, no `${var,,}`, and empty arrays under `set -u` use `${arr[@]+"${arr[@]}"}`. ShellCheck's suggested fixes sometimes need these, so do not apply them.
+    - Use `printf '%s\n'`, never `echo "$user_text"`. Use `grep … <<<"$VAR"`, never `echo "$VAR" | grep`. Use POSIX classes only, because BSD grep has no `\s`, `\b` or BRE `\|`.
+    - `lib/settings.sh` is sourced and must never assign `SCRIPT_DIR`; it uses `_PI_*` names. Variables it sets are read by the scripts that source it.
+    - `mcp/src/validate.ts` and `mcp/src/assemble.ts` are line-for-line ports of `validate-prompt.sh` and `assemble-generation-prompt.sh`. `mcp/test/validate.test.ts` fails on any output drift.
+    - `generate-prompt.sh` exit codes 0–4 are load-bearing.
+    - Smoke group `[1/8]` runs `bash -n` over `scripts/**/*.sh`. Groups `[19]`–`[24]` and `[26]` run stub CLIs under `env -i`, including a no-jq PATH.
+  </conventions>
+  <current-behavior>CI runs no shell linter.</current-behavior>
+  <desired-behavior>A CI job runs ShellCheck on every tracked shell script and fails on findings. The current tree passes it, and shell behaviour is unchanged.</desired-behavior>
+</context>
+
+<done>`git ls-files -z '*.sh' | xargs -0 shellcheck` exits 0 locally, `ci.yml` has a blocking `shellcheck` job that runs that same command, and `bash tests/smoke-test.sh` and the `mcp` typecheck and tests still exit 0.</done>
+
+<assumptions>
+  <assumption status="confirmed">The findings are fixed in this change, not deferred. (source: the request, "fix whatever it flags")</assumption>
+  <assumption status="default" category="scope">Lint every git-tracked `*.sh` file. List any tracked extensionless scripts with a bash shebang (for example the smoke-test `_stub`) in the report instead of linting them. Reason: an extension glob is reproducible, and shebang discovery can be added later.</assumption>
+  <assumption status="default" category="severity">Run ShellCheck at its default severity (style and above). Reason: "whatever it flags" means the default output.</assumption>
+  <assumption status="default" category="failure-handling">When a suggested fix would break Bash 3.2 or the conventions above, keep the code and add a line-scoped `# shellcheck disable=SCxxxx` with a one-line reason. Reason: macOS support outranks the lint rule.</assumption>
+  <assumption status="default" category="tool-version">In CI, use the `shellcheck` preinstalled on the `ubuntu-latest` runner, and record its version in the report. Reason: no new action or download is needed. Confirm in research that it is preinstalled.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase:
+  - Read `.github/workflows/ci.yml` for its job names, runners, triggers and step naming style.
+  - Read CLAUDE.md "Conventions and traps" before editing any script.
+  - Run `git ls-files '*.sh'` to get the file list. Do not search beyond it.
+  Look up:
+  - Whether `shellcheck` is preinstalled on GitHub's `ubuntu-latest` image, and its version (source: actions/runner-images, the Ubuntu image README).
+  - The `.shellcheckrc` keys `source-path=SCRIPTDIR` and `external-sources=true` (source: the ShellCheck wiki or man page).
+  Record the ShellCheck version and source URLs before task 1.
+</research>
+
+<task id="1" name="config-and-baseline">
+  <description>Add `.shellcheckrc` and record the baseline findings.</description>
+  <requirements>
+    - `.shellcheckrc` sets `source-path=SCRIPTDIR` and `external-sources=true`, so the scripts that source `lib/settings.sh` and `lib/backend-common.sh` resolve.
+    - `.shellcheckrc` has no global `disable=` lines.
+    - Save the baseline to a scratch file outside the repo with `git ls-files -z '*.sh' | xargs -0 shellcheck -f gcc`, then count the findings per file and per rule.
+  </requirements>
+  <verification>
+    - Run `shellcheck --version` and record the version.
+    - Run `grep -c '^disable' .shellcheckrc` and confirm it prints 0.
+  </verification>
+</task>
+
+<task id="2" name="fix-findings" depends-on="1">
+  <description>Fix every baseline finding without changing script behaviour.</description>
+  <requirements>
+    - Fix the real issue for quoting (SC2086), `read` without `-r`, and `cd` without `||` handling.
+    - Where word splitting is intentional (for example a flags string), convert it to an array that works on Bash 3.2, or use a line-scoped disable with a reason. Do not quote it blindly.
+    - SC2034 on variables consumed by sourcing scripts gets a line-scoped disable that names the consumer.
+    - Every remaining disable is line-scoped and carries a reason comment on the same line.
+  </requirements>
+  <acceptance_criteria>
+    - WHEN `git ls-files -z '*.sh' | xargs -0 shellcheck` runs from the repository root, ShellCheck SHALL exit 0 with no output.
+    - WHEN `bash tests/smoke-test.sh` runs, the suite SHALL exit 0.
+    - WHEN `cd mcp && npm ci && npm run typecheck && npm test` runs, each command SHALL exit 0, which shows no output drift in the validator or assembler.
+    - IF a fix introduces `mapfile`, `readarray` or `${var,,}`, THEN `git diff | grep -E '^\+.*(mapfile|readarray|,,\})'` SHALL print the offending line and the change is rejected.
+  </acceptance_criteria>
+  <examples>
+    <example>
+      <input>SC2207 on `arr=( $(some_cmd) )`, with the suggestion to use mapfile</input>
+      <output>Use a `while IFS= read -r line; do arr+=("$line"); done &lt; &lt;(some_cmd)` loop.</output>
+      <reasoning>`mapfile` does not exist in Bash 3.2. The read loop fixes the splitting bug and stays portable.</reasoning>
+    </example>
+    <example>
+      <input>SC2086 on `"$cli" $model_flag "$prompt"`, where `$model_flag` may be empty or hold two words</input>
+      <output>Build `args=()`, append the flag words only when set, and call `"$cli" ${args[@]+"${args[@]}"} "$prompt"`.</output>
+      <reasoning>Quoting `"$model_flag"` would pass an empty argument or one fused word. That changes what the backend CLI receives, and the stub-CLI groups would catch it.</reasoning>
+    </example>
+    <example>
+      <input>SC2034 "appears unused" on a `_PI_*` variable in `lib/settings.sh`</input>
+      <output>`# shellcheck disable=SC2034  # read by generate-prompt.sh after sourcing`</output>
+      <reasoning>The variable is used across a `source` boundary that ShellCheck cannot see. Deleting it would break callers.</reasoning>
+    </example>
+  </examples>
+  <verification>
+    - Run `git ls-files -z '*.sh' | xargs -0 shellcheck` and confirm exit 0.
+    - Run `bash tests/smoke-test.sh` and confirm exit 0.
+    - Run `cd mcp && npm ci && npm run typecheck && npm test` and confirm exit 0.
+    - Run `git diff | grep -E '^\+.*(mapfile|readarray|,,\}|echo "\$)'` and confirm it prints nothing.
+  </verification>
+</task>
+
+<task id="3" name="ci-job-and-docs" depends-on="2">
+  <description>Add the blocking CI job and update the docs.</description>
+  <requirements>
+    - Add a separate `shellcheck` job on `ubuntu-latest` in `ci.yml`, with checkout plus one step named "ShellCheck" that runs `git ls-files -z '*.sh' | xargs -0 shellcheck`. Use the same triggers as the existing jobs.
+    - Do not use `continue-on-error` or `|| true`. Leave the existing jobs unchanged.
+    - Add a `CHANGELOG.md` entry.
+    - Change the CLAUDE.md "no … linter" sentence to name the ShellCheck job and its local command. Do the same in `CONTRIBUTING.md` if it lists checks.
+  </requirements>
+  <approach>
+    Commit before editing:
+    - Add a new job, not a step inside the existing smoke-test job. A separate job runs once instead of on both the Ubuntu and macOS runners, reports its own status, and needs no toolchain setup.
+  </approach>
+  <verification>
+    - Run `python3 -c "import yaml,sys; yaml.safe_load(open('.github/workflows/ci.yml'))"` and confirm exit 0. If PyYAML is missing, report it as Unconfirmed.
+    - Run `grep -n 'shellcheck' .github/workflows/ci.yml` and confirm the job and the command match.
+    - Run `grep -nE 'continue-on-error|\|\| true' .github/workflows/ci.yml` and confirm no new hits.
+    - Run `git diff --stat` and confirm only CI config, `.shellcheckrc`, `*.sh` files, CHANGELOG, CLAUDE.md and CONTRIBUTING.md changed.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: 1 → 2 → 3. Re-run ShellCheck and the smoke suite after each batch of fixes, one directory at a time.</strategy>
+  <constraints>
+    - Fixes are behaviour-preserving. Do not change exit codes, stdout bodies (including `HOST_BOUNCE:` lines) or the text of the assembled prompt.
+    - Do not edit `mcp/src/*.ts` to absorb shell output changes. If the parity tests fail, the shell fix is wrong.
+    - Tests check correctness: implement the general logic, and do not delete, skip or loosen existing smoke-test assertions to get a pass. If a test is wrong, report it instead of changing it.
+    - Do not add a global disable to `.shellcheckrc` to clear a rule across the tree.
+  </constraints>
+  <out-of-scope>
+    - Linting extensionless scripts, adding a smoke-test group for ShellCheck, and upgrading actions or runner images.
+    - Refactoring the scripts beyond what each finding needs.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If a finding cannot be fixed without breaking Bash 3.2 or changing behaviour, use a line-scoped disable with the reason, name it once in the report, and continue. Do not make the job non-blocking as a workaround.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read every changed file and confirm each disable is line-scoped and has a reason.
+  - Run `git ls-files -z '*.sh' | xargs -0 shellcheck`.
+  - Run `bash tests/smoke-test.sh`.
+  - Run `cd mcp && npm ci && npm run typecheck && npm test`.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails. Fix those and re-run the commands above.
+  - Report status for each requirement: done / partial / skipped. Include the baseline count per rule, the number of disables added, and the ShellCheck version.
+  - macOS Bash 3.2 behaviour cannot be run locally. List it as Unconfirmed until CI's macOS job passes.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

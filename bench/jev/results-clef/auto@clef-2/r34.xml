@@ -1,0 +1,116 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill under skills/prompt-improver/, plus mcp/ (a TypeScript Cloudflare Worker that serves the skill's rules over MCP, stateless, no model calls) and site/ (an Astro + shadcn/ui info page served by that Worker). CI runs `bash tests/smoke-test.sh` and, for mcp/, `cd mcp && npm ci && npm run typecheck && npm test`.</project>
+  <scope>A data migration that deletes inactive user accounts older than two years. The deterministic context shows no database, ORM, migrations directory or user-account model in this repository. CLAUDE.md describes the MCP server as stateless.</scope>
+  <conventions>Update CHANGELOG.md for user-facing changes. Bash scripts must run on Bash 3.2 (macOS) and Linux, use `printf '%s\n'` instead of `echo` for user text, and use POSIX grep classes.</conventions>
+  <desired-behavior>A reviewed, reversible-where-possible migration that removes only accounts that match a defined "inactive" rule and are older than two years, with a dry-run count before anything is deleted.</desired-behavior>
+</context>
+
+<done>Either a migration exists in the project's existing migration system, its dry run reports the exact number of matching accounts, and its tests pass; or the report states that this repository has no user-account store and names where the migration belongs.</done>
+
+<assumptions>
+  <assumption status="confirmed">The migration deletes accounts that are both inactive and older than two years (source: the request).</assumption>
+  <assumption status="confirmed">The deterministic context shows no database, migration tool or user table in this repository, and the MCP server is described as stateless (source: CLAUDE.md, project context).</assumption>
+  <assumption status="ask" category="scope">Which repository and database hold the user accounts? This repo appears to have none. Likely: a different service repo, or a store added outside the listed context (for example a D1 or KV binding in mcp/).</assumption>
+  <assumption status="ask" category="terminology">What makes an account "inactive", and which timestamp does "older than two years" measure? Likely: no login for 730 days measured from last_login_at, or account created more than 730 days ago with no activity since.</assumption>
+  <assumption status="default" category="atomicity">Hard delete in batches of 1,000 rows per transaction, with dependent rows handled by the schema's existing foreign-key rules. Reason: a single giant transaction can lock the table; batches can resume after a failure.</assumption>
+  <assumption status="default" category="ranges">"Two years" is 730 days before the migration's run time in UTC, computed at run time rather than hardcoded. Reason: a fixed date goes stale between review and deploy.</assumption>
+  <assumption status="default" category="failure-handling">The down migration cannot restore deleted rows; it is a documented no-op, and the up migration exports the matched rows to a backup first. Reason: deletion is irreversible, so the backup is the only rollback.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase, in tiers, and stop once the answer is known:
+  - Read CLAUDE.md and AGENTS.md (already summarised above), then mcp/wrangler config and mcp/package.json for any D1, KV, Durable Object or database binding.
+  - One batch of targeted searches for a user or account model and a migrations directory (for example `rg -il "migration|user_account|users" mcp site --glob '!node_modules'`).
+  - If nothing is found, stop exploring and report it; do not create a database to have somewhere to put the migration.
+  Look up, from the official docs of whichever store is found:
+  - The migration command and file format for that store (source: the tool's official migration docs).
+  Record the store, the migration tool and its version, and the source URLs before task 1 starts.
+</research>
+
+<task id="1" name="locate-account-store">
+  <description>Establish whether this repository owns user accounts, and in which store and migration system.</description>
+  <requirements>
+    - Name the store, table and columns that hold account status and timestamps, with file paths.
+    - If none exist, report that and stop before task 2.
+  </requirements>
+  <verification>
+    - Run the targeted search from research and paste its output into the report.
+    - Confirm `git status --porcelain` is empty (this task changes no files).
+  </verification>
+  <risk_level>low</risk_level>
+</task>
+
+<task id="2" name="write-deletion-migration" depends-on="1">
+  <description>Add the migration in the existing migration system, with a dry-run mode, a backup export, and batched deletes.</description>
+  <approach>
+    Commit before editing:
+    - Hard delete with a pre-delete backup export, not a soft-delete flag. Reason: the request says delete; a soft-delete column would be a schema change nobody asked for. Switch only if the user's answer to the ask items says otherwise.
+    - The selection predicate lives in one named query used by both the dry run and the delete, so they cannot disagree.
+  </approach>
+  <acceptance_criteria>
+    - WHEN the migration runs in dry-run mode, the migration SHALL print the count of matching accounts and SHALL delete 0 rows.
+    - WHEN the migration runs normally, the migration SHALL write every matched row to the backup before deleting it.
+    - The migration SHALL delete only accounts that match the inactive rule and whose measured timestamp is more than 730 days before run time.
+    - IF an account is active or is 730 days old or newer, THEN the migration SHALL leave it unchanged.
+    - IF a batch fails, THEN the migration SHALL exit non-zero and SHALL leave earlier committed batches and the backup intact.
+  </acceptance_criteria>
+  <examples>
+    <example>
+      <input>Account inactive, last activity 731 days ago</input>
+      <output>Deleted, present in the backup</output>
+      <reasoning>Matches both conditions; the boundary is strictly more than 730 days.</reasoning>
+    </example>
+    <example>
+      <input>Account inactive, last activity exactly 730 days ago</input>
+      <output>Kept</output>
+      <reasoning>"Older than two years" is exclusive; the exact boundary is not older.</reasoning>
+    </example>
+    <example>
+      <input>Account created 5 years ago, logged in last week</input>
+      <output>Kept</output>
+      <reasoning>Age alone does not qualify; the account fails the inactive rule.</reasoning>
+    </example>
+  </examples>
+  <verification>
+    - Run the migration in dry-run mode against a local or test database seeded with the three example rows; expect a count of 1 and an unchanged row count.
+    - Run it normally against the same seed; expect 1 row deleted, 2 kept, and the backup holding the deleted row.
+    - Run the project's test command (for mcp/: `cd mcp && npm run typecheck && npm test`) and `bash tests/smoke-test.sh`; expect exit 0.
+  </verification>
+  <risk_level>high</risk_level>
+</task>
+
+<execution>
+  <strategy>Sequential. Task 2 depends on task 1's findings.</strategy>
+  <constraints>
+    - NEVER run the delete against a production or shared database. Only the user runs it there, after reviewing the dry-run count, because deleted accounts cannot be recovered without the backup.
+    - Compute the cutoff at run time in UTC; do not hardcode a date.
+    - Tests check correctness: implement the general logic, and do not delete, skip or loosen existing assertions to get a pass. If a test is wrong, report it.
+    - Add a CHANGELOG.md entry only if the migration ships in a user-facing component.
+  </constraints>
+  <out-of-scope>
+    - Adding a database, ORM or migration framework to this repository.
+    - Scheduling the deletion as a recurring job.
+    - Notifying account owners before deletion.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop when task 1 finds no account store, and before running any delete outside a local test database.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If this repository has no user accounts, name that once, report where the migration belongs, and do not invent a schema or store to satisfy the request.
+  </escape>
+</execution>
+
+<check>
+  - If task 1 found no store: confirm no files were changed (`git status --porcelain` is empty).
+  - Otherwise re-read every changed file and confirm the dry run and the delete share one predicate, the backup runs before the delete, and the down migration documents that rows cannot be restored.
+  - Run the verification commands from task 2 again.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails.
+  - Report status for each acceptance criterion: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

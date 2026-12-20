@@ -1,0 +1,98 @@
+<context>
+  <project>Repository: prompt-improver. A pure-Bash Agent Skill under skills/prompt-improver/, plus mcp/ (a TypeScript Cloudflare Worker that serves the skill over MCP) and site/ (the Astro + shadcn/ui info page that worker serves at /). Source: CLAUDE.md.</project>
+  <scope>The page the user calls "the settings page". The deterministic context does not name a settings page. The likeliest place is a route under site/. Find it before changing anything.</scope>
+  <conventions>
+    - site/ uses Astro + shadcn/ui. Use the existing shadcn components and Tailwind utilities, and do not add new UI dependencies.
+    - mcp/ checks: cd mcp &amp;&amp; npm ci &amp;&amp; npm run typecheck &amp;&amp; npm test
+    - Full suite (what CI runs): bash tests/smoke-test.sh
+    - Update CHANGELOG.md for user-facing changes.
+  </conventions>
+  <current-behavior>The user reports that the settings page does not work on mobile. The specific failure is not stated.</current-behavior>
+  <desired-behavior>The settings page is fully usable at phone widths with no loss of function at desktop widths.</desired-behavior>
+</context>
+
+<done>At 375px, 390px and 768px the settings page has no horizontal scroll, every control is visible and operable by tap, and the 1280px layout is unchanged; the site build and bash tests/smoke-test.sh both exit 0.</done>
+
+<assumptions>
+  <assumption status="ask" category="scope">Which page is "the settings page"? Likely: a settings route under site/, or a page in a different project that is not this repository.</assumption>
+  <assumption status="default" category="terminology">"Work on mobile" means: no horizontal overflow, tap targets at least 44×44px, form inputs at least 16px font so iOS does not zoom, and nothing hidden behind fixed headers or footers. Reason: these are the usual causes of "broken on mobile" reports; a reviewer can overturn this.</assumption>
+  <assumption status="default" category="ranges">Target widths are 375px, 390px and 768px, plus a regression check at 1280px. Reason: common phone and tablet widths.</assumption>
+  <assumption status="default" category="scope">Layout and CSS only. Settings behaviour, saved values and routes stay the same. Reason: the request is about the viewport, not about the features.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase, cheapest first:
+  - Read CLAUDE.md and AGENTS.md (already summarised above).
+  - Run one batch of searches: rg -il "settings" site/ mcp/src/ --glob '!node_modules'. Stop once the settings page file is known.
+  - Read site/package.json to get the build and check script names. Use those exact names in verification.
+  If no settings page exists in this repository, stop and report that. This is the scope question above.
+</research>
+
+<task id="1" name="reproduce-mobile-defects">
+  <description>Find the settings page and record each mobile defect before editing.</description>
+  <requirements>
+    - Start the site with its dev or preview script from site/package.json.
+    - Use Playwright (it is on PATH) to take screenshots of the page at 375, 390, 768 and 1280px wide.
+    - List each defect with its width, the element, and its cause. Examples: fixed width, overflow, a non-wrapping flex row, a table, small tap targets.
+  </requirements>
+  <verification>
+    - The screenshots exist for all four widths. The defect list names a file and a selector for each item.
+  </verification>
+</task>
+
+<task id="2" name="fix-responsive-layout" depends-on="1">
+  <description>Fix each defect recorded in task 1 using mobile-first Tailwind utilities on the existing components.</description>
+  <approach>
+    Commit before editing:
+    - Use mobile-first base classes with sm:/md: overrides on the existing markup. Do not build a separate mobile page or do user-agent detection, because one layout is easier to keep in sync.
+    - Settings tables or wide rows stack into labelled blocks below md. Do not add horizontal scroll containers.
+  </approach>
+  <acceptance_criteria>
+    - WHEN the viewport is 375px wide, the settings page SHALL have document.documentElement.scrollWidth equal to window.innerWidth.
+    - WHEN the viewport is 375px wide, every button, input, select and switch on the page SHALL have a bounding box at least 44px tall.
+    - WHEN a text input is focused at 375px, its computed font-size SHALL be at least 16px.
+    - WHEN the viewport is 1280px wide, the page SHALL match the task 1 screenshot layout.
+  </acceptance_criteria>
+  <verification>
+    - Re-run the Playwright screenshots at 375, 390, 768 and 1280px and compare them with task 1.
+    - In Playwright at 375px, evaluate scrollWidth === innerWidth and expect true.
+    - Run the site build script from site/package.json and expect exit 0.
+    - Run bash tests/smoke-test.sh and expect exit 0.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: task 2 depends on the defect list from task 1.</strategy>
+  <constraints>
+    - Change only the settings page and the components it uses. Do not restyle shared shadcn components globally, because that changes every other page.
+    - Keep /mcp and anything in mcp/src untouched unless the settings page itself lives there.
+    - Tests check correctness. Do not delete, skip or loosen existing assertions to get a pass. If a test is wrong, report it.
+  </constraints>
+  <out-of-scope>
+    - Redesigning the page, adding settings, or changing what settings do.
+    - Edits under skills/prompt-improver/.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If no settings page exists in this repository, or a defect cannot be fixed without changing behaviour, name it once and continue with every part that is not blocked. Do not invent a workaround.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read every changed file and confirm there are no placeholders or commented-out styles left behind.
+  - Run the site build script, then bash tests/smoke-test.sh.
+  - Inspect the 375px and 1280px screenshots side by side.
+  - Confirm CHANGELOG.md has an entry for the mobile fix.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails.
+  - Report status for each acceptance criterion: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

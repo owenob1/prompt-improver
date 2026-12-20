@@ -1,0 +1,111 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill under `skills/prompt-improver/`, plus `mcp/` (TypeScript Cloudflare Worker, stateless, calls no model) and `site/` (Astro + shadcn/ui info page). The skill shells out to a separate coding CLI (`claude`, `codex`, `grok`, `gemini`, …) headlessly to generate an XML spec.</project>
+  <scope>Read-only comparison of this repo's retry and fallback behaviour against the retry guidance Stripe publishes for its official SDKs. The output is a written report; no code changes.</scope>
+  <conventions>
+    - Retry logic described in CLAUDE.md: `scripts/generate-prompt.sh` walks a model cascade on the current CLI (`_model_for_backend` picks a fallback CLI's own default model); an account-level limit skips to the next `preferred_backends` entry on PATH.
+    - Classification lives in `scripts/lib/settings.sh`: `is_account_limit_failure`, `is_model_retryable_failure`, `is_rate_limit_message_only`. It reads stdout and stderr, and sniffs output even on exit 0.
+    - `scripts/lib/backend-common.sh` owns the per-attempt timeout (`timeout` → `gtimeout` → bash watchdog) and exit-code mapping; `backends/grok.sh` passes `hang_ok=true`.
+    - Tables (`model_fallback_chains`, `limit_detection`, `cascade_scan_order`, `generation`) are in `config/runtime-defaults.json`, with hardcoded Bash fallbacks in `lib/settings.sh` for when jq is absent.
+    - Exit codes 0–4 of `generate-prompt.sh` are load-bearing; exit 3 is a host bounce (`HOST_BOUNCE:RATE_LIMITED` / `NO_HEADLESS`).
+    - Investigations live in `docs/investigations/` (e.g. `jev-v2-architecture.md`).
+  </conventions>
+</context>
+
+<done>`docs/investigations/retry-strategy-vs-stripe.md` exists with a sourced, pinned summary of Stripe's retry guidance and a dimension-by-dimension table comparing it to this repo's behaviour, each row citing `file:line` and a verdict, and no other file in the repo has changed.</done>
+
+<assumptions>
+  <assumption status="ask" category="scope">Which retry strategy is "ours": the generator-CLI model cascade and limit handling in `skills/prompt-improver/scripts/`, or Stripe API calls somewhere else in the repo? Likely: the generator cascade, since no Stripe integration appears in the project context.</assumption>
+  <assumption status="default" category="output-format">Deliver a markdown report in `docs/investigations/retry-strategy-vs-stripe.md` and summarise its findings in the final message. Reason: the repo already keeps investigations there.</assumption>
+  <assumption status="default" category="scope">Compare and recommend only; do not change retry code. Reason: the request says "compare", and retry changes touch the load-bearing exit codes.</assumption>
+  <assumption status="default" category="terminology">"What the Stripe SDK recommends" means Stripe's published guidance across its official SDKs (stripe-node, stripe-python) and its API docs on errors, idempotency and rate limits. It does not mean one SDK's internal implementation details alone. Reason: the recommendations are stated in the docs, and SDK code confirms the defaults.</assumption>
+</assumptions>
+
+<research>
+  Look up before task 1, from the named source:
+  - Stripe's default and configurable network retries (`maxNetworkRetries` / `max_network_retries`), the backoff base, the cap and jitter (source: stripe-node and stripe-python READMEs plus the retry code in each repo on GitHub, at the latest release tag).
+  - Which failures Stripe retries: connection errors, 409, 429, 5xx, and the `Stripe-Should-Retry` header; whether it honours `Retry-After` (source: Stripe docs "Error handling" / "Advanced error handling" and the SDK source).
+  - Idempotency keys: when the SDK adds them automatically on retries, and Stripe's guidance (source: Stripe docs "Idempotent requests").
+  - Rate-limit guidance: which requests to retry, and the recommended backoff (source: Stripe docs "Rate limits").
+  - Request timeouts and their defaults (source: the SDK READMEs).
+  Record each SDK version and its release tag, the date checked, and each source URL in the report before the comparison section.
+  Explore the codebase (tier 1, then one batch of targeted reads):
+  - Read `CLAUDE.md` and `AGENTS.md`.
+  - Read `skills/prompt-improver/scripts/generate-prompt.sh`, `scripts/lib/settings.sh`, `scripts/lib/backend-common.sh`, `config/runtime-defaults.json`, and `backends/grok.sh`.
+  - Grep the repo for `retry`, `backoff`, `sleep`, `Retry-After` and `stripe` (case-insensitive) to confirm whether there is any other retry code. `site/src/lib/site.ts` was flagged by a classifier and is unverified. Check `mcp/src/` for fetch retries.
+</research>
+
+<task id="1" name="summarise-stripe-guidance">
+  <description>Record Stripe's retry recommendations as pinned, sourced facts.</description>
+  <requirements>
+    - One row per dimension: retry trigger, max attempts, backoff formula, jitter, cap, server hints (`Stripe-Should-Retry`, `Retry-After`), idempotency, timeout, non-retryable errors.
+    - Each row cites a URL or a GitHub file at a tag.
+  </requirements>
+  <verification>
+    - `npm view stripe version` matches the stripe-node version recorded in the report.
+    - `grep -c 'https://' docs/investigations/retry-strategy-vs-stripe.md` returns at least 5.
+  </verification>
+</task>
+
+<task id="2" name="compare-and-recommend" depends-on="1">
+  <description>Map each Stripe dimension onto this repo's behaviour and give a verdict.</description>
+  <requirements>
+    - Table columns: dimension | Stripe guidance | ours (`file:line`) | verdict (aligned / differs-justified / gap / not-applicable) | recommendation.
+    - Explain the structural difference first. Stripe retries the same idempotent HTTP request against one API. This repo fails over across models and CLIs, where each attempt is a fresh, read-only generation.
+    - Rank gaps by impact: high, medium or low. Give each gap a one-line recommendation that names the file and the table key it would touch, including the matching Bash fallback.
+  </requirements>
+  <examples>
+    <example>
+      <input>Stripe: exponential backoff with jitter between retries.</input>
+      <output>Verdict: gap, if the cascade retries with no delay. Recommendation: add a delay key under `generation` in `runtime-defaults.json`, plus its fallback in `lib/settings.sh`.</output>
+      <reasoning>Immediate retries against a rate-limited vendor repeat the limit. The concept transfers directly, even though our "retry" switches models.</reasoning>
+    </example>
+    <example>
+      <input>Stripe: send an idempotency key so a retried POST does not double-charge.</input>
+      <output>Verdict: not-applicable. Generators are read-only and an attempt has no side effects to deduplicate.</output>
+      <reasoning>Idempotency protects against duplicated writes. Our backends disable tools, so the risk it addresses is absent; say so rather than forcing a mapping.</reasoning>
+    </example>
+    <example>
+      <input>Stripe: honour the server's retry hint (`Stripe-Should-Retry`).</input>
+      <output>Verdict: differs-justified or gap. CLIs expose no header, but our message sniffing in `is_model_retryable_failure` is the analogue; note whether any CLI prints a reset time we ignore.</output>
+      <reasoning>This is the edge case. Map the intent (the server decides retryability) onto what a CLI actually exposes, and cite the code that does it.</reasoning>
+    </example>
+  </examples>
+  <verification>
+    - `grep -cE '\| (aligned|differs-justified|gap|not-applicable) \|' docs/investigations/retry-strategy-vs-stripe.md` returns at least 8.
+    - For each cited `file:line`, `sed -n '<line>p' <file>` shows the code the row describes.
+    - `git status --porcelain` lists only the new report.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: research, then task 1, then task 2. The Stripe lookups and the codebase reads are independent, so run them in parallel.</strategy>
+  <constraints>
+    - Describe our behaviour from the code you read, not from CLAUDE.md alone. Cite the line, and where the two disagree, report the code.
+    - Do not modify scripts, config or the MCP server. Recommendations go in the report only, because exit codes 0–4 and the jq/Bash table pairs are load-bearing.
+    - Treat Stripe-specific mechanisms (idempotency keys, HTTP status codes) as concepts to map, and mark them not-applicable when no analogue exists.
+  </constraints>
+  <out-of-scope>
+    - Implementing any recommendation, or editing `CHANGELOG.md`.
+    - Benchmarking vendor rate limits.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If the grep finds real Stripe API code with its own retries, name it once, compare that code as well, and continue. If a Stripe default cannot be confirmed from a primary source, mark it unconfirmed in the report and continue. Do not fill it in from memory.
+  </escape>
+</execution>
+
+<check>
+  - Re-read `docs/investigations/retry-strategy-vs-stripe.md`. Confirm every row has a source or a `file:line`, and that there are no placeholders.
+  - Run `git status --porcelain` and confirm the report is the only change. No typecheck or test suite applies: this is a docs-only deliverable.
+  - Review the diff for merge-blocking problems only: a wrong citation, or a claim the code contradicts.
+  - Report status for each requirement: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed: (include where you looked)
+</check>

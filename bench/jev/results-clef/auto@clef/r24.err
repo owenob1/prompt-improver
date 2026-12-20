@@ -1,0 +1,18 @@
+fast-path: jev L1 1710ms, prior cache, L1b 1058ms — triage=rough cell=perf.script fit=true target=none multi=0.0115 clarity=0.8048 risk=0.5797 complexity=2.1761
+fast-path: compiled perf.script: 26/52 items, 26 dropped by guards or slots; gaps=3 valid=true warnings=5
+fast-path: tier C: unclear request (clarity 0.8048); LLM (high tier) with Jev grounding (3178ms)
+Gathered deterministic project context (4478 bytes).
+Using backend: claude via host CLI (claude) (model: opus)
+Trying backend: claude (model: opus)
+PASS: task blocks found (3)
+PASS: all tasks have verification (3/3)
+PASS: check block present
+PASS: typecheck/static-analysis command found
+PASS: escape clause present
+PASS: done line present
+PASS: stops block present
+PASS: assumptions block present
+PASS: check block re-reads changed files
+WARN: UI-related task missing visual verification requirement
+
+VALIDATION: PASS (1 warning(s))

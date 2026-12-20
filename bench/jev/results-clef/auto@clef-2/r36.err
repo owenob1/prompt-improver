@@ -1,0 +1,17 @@
+fast-path: jev L1 798ms, prior cache, L1b 550ms — triage=rough cell=bugfix.script fit=? target=skills/prompt-improver/scripts/lib/settings.sh multi=0.0052 clarity=0.7705 risk=0.4017 complexity=1.0956
+fast-path: tier C: unclear request (clarity 0.7705); LLM (high tier) with Jev grounding (1690ms)
+Gathered deterministic project context (4478 bytes).
+Using backend: claude via host CLI (claude) (model: opus)
+Trying backend: claude (model: opus)
+PASS: task blocks found (3)
+PASS: all tasks have verification (3/3)
+PASS: check block present
+PASS: typecheck/static-analysis command found
+PASS: escape clause present
+PASS: done line present
+PASS: stops block present
+PASS: assumptions block present
+WARN: spec runs tests but does not protect them — say tests may not be skipped, loosened or special-cased to get a pass
+PASS: check block re-reads changed files
+
+VALIDATION: PASS (1 warning(s))

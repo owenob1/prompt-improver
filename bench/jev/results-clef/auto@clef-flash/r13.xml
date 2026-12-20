@@ -1,0 +1,103 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill under skills/prompt-improver/, plus mcp/ (TypeScript Cloudflare Worker serving the skill over MCP) and site/ (Astro + shadcn/ui info page). Bash 3.2 compatible, jq optional.</project>
+  <scope>The payment client's retry logic, and a new reusable helper beside it. The deterministic context names no payment client, and the architecture in CLAUDE.md lists none. Its location is unknown until the research step finds it.</scope>
+  <conventions>
+    - Bash: no `echo "$VAR" | grep`. Use `grep … <<<"$VAR"` and `printf '%s\n'`. Use POSIX classes only, no `mapfile`, no `${var,,}`, and use `${arr[@]+"${arr[@]}"}` for possibly-empty arrays under `set -u`.
+    - lib/settings.sh never assigns SCRIPT_DIR. Shared backend behaviour (timeouts, exit-code mapping) already lives in lib/backend-common.sh.
+    - mcp/src/validate.ts and mcp/src/assemble.ts are line-for-line ports of the Bash scripts. Change both sides together or neither.
+  </conventions>
+  <current-behavior>Retry logic (attempt count, backoff, which failures retry) is written inline in the payment client.</current-behavior>
+  <desired-behavior>The same retry behaviour lives in one reusable helper, and the payment client calls that helper. Observable behaviour does not change.</desired-behavior>
+</context>
+
+<done>The payment client calls a single retry helper, behaves identically on success, retryable failure and permanent failure, and the test suite for its package passes.</done>
+
+<assumptions>
+  <assumption status="ask" category="scope">The CLAUDE.md architecture of this repo lists no payment client. Which file or repository holds it? Likely: a file under mcp/src/ or site/, or a different repository opened by mistake.</assumption>
+  <assumption status="default" category="failure-handling">The helper keeps the current attempt count, delays, jitter, and retryable-versus-permanent classification exactly as they are. Reason: this is an extraction, not a behaviour change.</assumption>
+  <assumption status="default" category="scope">Only the payment client adopts the helper in this change. Other inline retry code is listed in the report but not migrated. Reason: this keeps the diff reviewable.</assumption>
+  <assumption status="default" category="output-format">The helper is written in the payment client's own language and placed in that package's existing shared or lib directory. It adds no new dependency. Reason: reuse comes from the existing package layout.</assumption>
+  <assumption status="default" category="docs">No CHANGELOG.md entry unless the helper is exported to users. Reason: CLAUDE.md asks for changelog entries only on user-facing changes.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase in this order, and stop once the target is known:
+  - CLAUDE.md and AGENTS.md (already summarised above), plus any nested agent instruction file in the directory that holds the client.
+  - One batch of searches: `git grep -n -i -e payment -e retry -e backoff`. Read every hit inside the payment client.
+  - If any search hit names an existing retry or backoff helper (for example in lib/backend-common.sh or mcp/src/), read it before writing a new one.
+</research>
+
+<task id="1" name="locate-and-pin-behaviour">
+  <description>Find the payment client and record its current retry behaviour as tests, before moving any code.</description>
+  <requirements>
+    - Record the max attempts, the delay schedule, the jitter, the retryable conditions, and the final error that is returned or thrown.
+    - Add characterization tests for three cases: success on the first try; success after N-1 retryable failures; immediate stop on a permanent failure. Use an injected clock or sleep so the tests do not wait in real time.
+  </requirements>
+  <verification>
+    - Run the test command for the client's package (`cd mcp && npm test` for mcp/, `bash tests/smoke-test.sh` for Bash) and confirm the new tests pass against the unchanged client.
+  </verification>
+</task>
+
+<task id="2" name="extract-retry-helper" depends-on="1">
+  <description>Move the retry loop into a reusable helper and make the payment client call it.</description>
+  <approach>
+    Commit before editing:
+    - The helper takes the operation plus options (attempts, delay function, isRetryable predicate). It does not take a payment-specific config object, because a payment-specific signature defeats reuse.
+    - Payment-specific classification (which status codes or error kinds retry) stays in the payment client and is passed in as the predicate.
+  </approach>
+  <acceptance_criteria>
+    - WHEN the operation succeeds on attempt k, the helper SHALL return its result and invoke the operation exactly k times.
+    - WHEN isRetryable returns false, the helper SHALL return or throw that error after exactly one further call, with no delay.
+    - IF all attempts fail with retryable errors, THEN the helper SHALL surface the last error, with the same type and message the client produced before the change.
+    - The payment client SHALL contain no retry loop after the change. Searching the client for its old loop construct returns no match.
+  </acceptance_criteria>
+  <examples>
+    <example>
+      <input>The client retried 3 times on HTTP 503 with delays of 200ms, 400ms and 800ms.</input>
+      <output>The client calls the helper with attempts=3, an exponential delay starting at 200ms, and a predicate that returns true for 503. The helper contains no reference to HTTP or payments.</output>
+      <reasoning>The policy values belong to the caller. The helper owns only the loop, so another client can reuse it with different values.</reasoning>
+    </example>
+    <example>
+      <input>The client logged "payment retry 2/3" on each retry.</input>
+      <output>The helper exposes an onRetry(attempt, error) hook, and the client keeps its exact log line inside that hook.</output>
+      <reasoning>The log output is observable behaviour and must not change. The payment-specific wording stays out of the shared helper.</reasoning>
+    </example>
+  </examples>
+  <verification>
+    - Re-run the task 1 characterization tests unchanged and confirm they pass.
+    - Add unit tests for the helper alone that cover each acceptance criterion.
+    - For mcp/: `cd mcp && npm run typecheck && npm test`. For Bash: `bash tests/smoke-test.sh`.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: pin the current behaviour first, then extract.</strategy>
+  <constraints>
+    - Keep the delays, attempt counts, and error messages byte-identical. Callers or tests may match on them.
+    - Do not make non-idempotent payment calls retry more than they do today. Retrying a charge can double-bill a customer.
+    - Tests check correctness. Implement the general logic, and do not delete, skip or loosen existing assertions to get a pass. If a test is wrong, report it instead of changing it.
+  </constraints>
+  <out-of-scope>
+    - Changing the retry policy, adding circuit breakers, or migrating other callers.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If the research step finds no payment client in this repository, report that once, together with the searches you ran, and stop. Do not create a payment client or extract retry logic from an unrelated file instead.
+  </escape>
+</execution>
+
+<check>
+  - Re-read every changed file. Confirm there are no placeholders, no empty functions, and no `any`/`@ts-ignore` escapes.
+  - Run the typecheck and tests for the touched package (`cd mcp && npm run typecheck && npm test`, and/or `bash tests/smoke-test.sh`).
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails.
+  - Report the status of each acceptance criterion: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

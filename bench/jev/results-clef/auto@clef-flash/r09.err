@@ -1,0 +1,17 @@
+fast-path: jev L1 1633ms, prior cache, L1b 805ms — triage=rough cell=config.env-var fit=true target=skills/prompt-improver/assets/library/config.env-var.json multi=0.0421 clarity=1.6321 risk=0.1439 complexity=0.8433
+fast-path: compiled config.env-var: 26/49 items, 23 dropped by guards or slots; gaps=0 valid=true warnings=5
+fast-path: tier A: compiled from config.env-var in 3001ms (L0 183ms, Jev 2583ms)
+PASS: task blocks found (2)
+PASS: all tasks have verification (2/2)
+PASS: check block present
+WARN: no typecheck command found — add tsc/mypy/cargo check when the project is typed, or note N/A for script-only repos
+PASS: escape clause present
+PASS: done line present
+PASS: stops block present
+WARN: no <assumptions> block — list the gaps the request leaves open, each confirmed, default or ask
+WARN: spec runs tests but does not protect them — say tests may not be skipped, loosened or special-cased to get a pass
+PASS: check block re-reads changed files
+WARN: check block missing typecheck or explicit N/A verification
+WARN: UI-related task missing visual verification requirement
+
+VALIDATION: PASS (5 warning(s))

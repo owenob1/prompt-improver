@@ -1,0 +1,21 @@
+fast-path: jev L1 2748ms, prior cache, L1b 1658ms — triage=rough cell=cli-flag.output-format fit=true target=skills/prompt-improver/scripts/validate-prompt.sh multi=0.0221 clarity=1.3692 risk=0.3866 complexity=1.383
+fast-path: compiled cli-flag.output-format: 44/55 items, 11 dropped by guards or slots; gaps=1 valid=true warnings=3
+fast-path: tier B: compiled from cli-flag.output-format, an LLM writes only approach (augment) (3177ms so far)
+Gathered deterministic project context (4478 bytes).
+fast-path: tier B prompt is 28845 bytes; the LLM writes only the gap sections.
+Using backend: claude via host CLI (claude) (model: sonnet)
+Trying backend: claude (model: sonnet)
+fast-path: tier B merged the gap sections into the compiled spec.
+PASS: task blocks found (2)
+PASS: all tasks have verification (2/2)
+PASS: check block present
+PASS: explicit non-typed or script verification found
+PASS: escape clause present
+PASS: done line present
+PASS: stops block present
+WARN: no <assumptions> block — list the gaps the request leaves open, each confirmed, default or ask
+WARN: spec runs tests but does not protect them — say tests may not be skipped, loosened or special-cased to get a pass
+PASS: check block re-reads changed files
+WARN: prompt exceeds 120 lines (146) without phasing
+
+VALIDATION: PASS (3 warning(s))

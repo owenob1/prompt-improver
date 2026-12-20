@@ -1,0 +1,84 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill under skills/prompt-improver/, plus mcp/, a TypeScript Cloudflare Worker, and site/, an Astro page. jq is optional. Bash 3.2 is supported.</project>
+  <scope>Read-only comparison. Our side is the generator retry and fallback logic: scripts/generate-prompt.sh (model cascade, _model_for_backend), lib/settings.sh (is_account_limit_failure, is_model_retryable_failure, is_rate_limit_message_only, the limit_detection and model_fallback_chains tables), lib/backend-common.sh (per-attempt timeout, exit-code mapping), backends/grok.sh (hang_ok), and config/runtime-defaults.json. Also cover the Jev fast path timeouts and fail-open behaviour (fast-path.sh, compile/pipeline.sh, gapfill.sh) if they retry.</scope>
+  <conventions>From CLAUDE.md: an account-level limit skips the rest of a CLI and moves to the next preferred_backends entry. A retryable failure walks the model cascade on the same CLI. Limit messages can arrive with exit 0, so output is checked on success too. Exit 3 HOST_BOUNCE:RATE_LIMITED hands the work back to the host.</conventions>
+</context>
+
+<done>The reply holds a sourced, side-by-side table of our retry behaviour against Stripe SDK guidance, with a verdict and a file:line citation for every row, and git status shows no changed files.</done>
+
+<assumptions>
+  <assumption status="default" category="terminology">"Our retry strategy" means the generator backend cascade and limit handling in this repo. Reason: the deterministic context shows no Stripe integration and no other retry layer. The mcp/ server calls no model, so it has nothing to retry.</assumption>
+  <assumption status="default" category="scope">The Stripe reference is the official stripe-node SDK plus Stripe's published guidance on error handling, idempotency and rate limits. Other-language SDKs are noted only where they differ. Reason: mcp/ is TypeScript, and the SDKs share one retry design.</assumption>
+  <assumption status="default" category="output-format">The deliverable is a report in the reply, with recommendations, and no code changes. Reason: the request asks to compare, not to change anything.</assumption>
+  <assumption status="ask" category="scope">Did you mean this repo's CLI generator fallback, or retry code in another project that calls Stripe? Likely: this repo's generator fallback, or a separate billing service.</assumption>
+</assumptions>
+
+<research>
+  Before task 1, look these up from the named sources and record each URL and the date checked:
+  - The default number of network retries, and how maxNetworkRetries is configured (source: stripe-node README and its source on GitHub).
+  - The backoff formula: initial and maximum delay, exponential factor, and jitter (source: stripe-node source, the network retry logic).
+  - Which failures are retried, including connection errors, 409, 429 and 5xx, and how the Stripe-Should-Retry and Retry-After headers are honoured (source: stripe-node source; docs.stripe.com error handling page).
+  - How idempotency keys are generated automatically on retried POSTs (source: docs.stripe.com idempotency page).
+  - Stripe's rate-limit guidance on backoff and on spreading load (source: docs.stripe.com rate limits page).
+  Explore the codebase:
+  - Read CLAUDE.md, then the files named in scope. Use `rg -n "retry|cascade|account_limit|timeout|sleep|backoff" skills/prompt-improver/scripts skills/prompt-improver/config` once, and stop when the call sites are known.
+</research>
+
+<task id="1" name="compare-retry-strategies">
+  <description>Describe our retry behaviour from the code, describe Stripe's from the research, and compare them dimension by dimension.</description>
+  <requirements>
+    - Compare these dimensions: retry trigger classification, attempt count, delay and backoff, jitter, server-provided hints (Retry-After or an equivalent), idempotency and safety of a repeated attempt, per-attempt timeout, terminal failure behaviour, and how limits that arrive with a success code are handled.
+    - Each row states our behaviour with a file:line citation, Stripe's behaviour with a source URL, and a verdict: aligned, differs-justified, or gap.
+    - A differs-justified verdict names the reason. For example, a headless CLI generation is not an HTTP request, and an account quota does not clear within seconds.
+    - Each gap gets one recommendation, with the file it would touch and its effect on the smoke groups [19]–[24].
+  </requirements>
+  <examples>
+    <example>
+      <input>Stripe retries a 429 with exponential backoff. Ours moves to the next CLI on an account-level limit.</input>
+      <output>differs-justified: an account quota lasts minutes to hours, so waiting on the same CLI wastes the run.</output>
+      <reasoning>The failure has a different lifetime, so Stripe's same-endpoint retry does not carry over.</reasoning>
+    </example>
+    <example>
+      <input>Stripe adds jitter between attempts. Ours (if the code confirms it) retries the next model immediately with no delay.</input>
+      <output>gap if a transient retryable failure can hit the same provider back to back. Recommend a short jittered delay in the cascade loop.</output>
+      <reasoning>Same provider, transient error: this is the case Stripe's backoff exists for.</reasoning>
+    </example>
+    <example>
+      <input>Stripe adds idempotency keys to retried POSTs. Our generators are read-only.</input>
+      <output>aligned in intent: a repeated attempt has no side effects, so no key is needed.</output>
+      <reasoning>Idempotency protects writes. A read-only generator has none.</reasoning>
+    </example>
+  </examples>
+  <verification>
+    - Run `git status --porcelain` and confirm the output is empty.
+    - For each file:line cited, open the file at that line and confirm the cited behaviour is there.
+    - Confirm every Stripe row carries a source URL from the research record.
+  </verification>
+</task>
+
+<execution>
+  <constraints>
+    - Every Stripe claim comes from the research sources, not from memory. SDK defaults change between major versions, so name the version read.
+    - Every claim about our side cites code. Where CLAUDE.md and the code disagree, the code wins, and the mismatch goes under Found.
+    - Do not edit any files. Recommendations stay in the report.
+  </constraints>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If a dimension has no counterpart on one side, mark it "n/a" with one line on why, and continue. Do not invent behaviour to fill the row.
+  </escape>
+</execution>
+
+<check>
+  - Confirm no files were changed: `git status --porcelain` is empty.
+  - Re-check three cited file:line references at random against the code.
+  - Report status for each dimension: compared, n/a, or unverified.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed: (include the sources consulted and the files searched)
+</check>

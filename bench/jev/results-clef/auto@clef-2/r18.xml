@@ -1,0 +1,119 @@
+<context>
+  <project>A pure-Bash Agent Skill (no build step, no package manager, no compiled code), plus `mcp/`, a TypeScript Cloudflare Worker that serves the skill's rules over MCP, and `site/`, the Astro + shadcn/ui info page that worker serves at `/`. It takes a vague coding request and rewrites it into a structured XML spec by shelling out to a *separate* coding CLI (`claude`, `grok`, `codex`, `gemini`, …) headlessly, then hands the result back to the host agent to execute.</project>
+  <scope>
+    - `docs/CUSTOM-BACKENDS.md` (the file to change)
+    - `CHANGELOG.md`
+  </scope>
+  <current-behavior>`docs/CUSTOM-BACKENDS.md`: how headless generation picks a CLI, and how to plug in **any** tool that is not in the built-in list. `docs/CUSTOM-BACKENDS.md` does not mention `fast_path` today.</current-behavior>
+  <desired-behavior>`docs/CUSTOM-BACKENDS.md` contains the requested change, and every passage the request does not concern reads exactly as before. `docs/CUSTOM-BACKENDS.md` document the fast_path settings in docs/CUSTOM-BACKENDS.md; every passage the request does not concern reads exactly as before. A reader looking for `fast_path` finds it next to the documentation of related features or options, with what it does, how to set it, its accepted values, its default, and one usage example.</desired-behavior>
+  <conventions>
+    - The Jev fast path must fail open and stay opt-in.
+    - `fast_path.mode` ships `off` because the request and repo facts leave the machine (redacted by `pi_jev_redact`).
+  </conventions>
+  <user-request>
+    document the fast_path settings in docs/CUSTOM-BACKENDS.md
+  </user-request>
+</context>
+
+<done>`docs/CUSTOM-BACKENDS.md` contains the requested change, and every passage the request does not concern reads exactly as before.</done>
+
+<task id="1" name="edit-custom-backends-docs">
+  <description>Edit `docs/CUSTOM-BACKENDS.md` as the request describes, changing only the passages the request concerns. Edit `docs/CUSTOM-BACKENDS.md` so that it document the fast_path settings in docs/CUSTOM-BACKENDS.md. Document the existing `fast_path` in `docs/CUSTOM-BACKENDS.md`.</description>
+
+  <approach>
+    Commit before editing:
+    - Read `docs/CUSTOM-BACKENDS.md` end to end before editing and note its conventions: heading levels, list markers, table layout, code-fence languages, how commands, flags and paths are formatted, and line wrapping.
+    - Before editing, write down the exact paragraphs, list entries or table rows that will change and confirm everything else stays untouched; choose the smallest edit that satisfies the request.
+    - Confirm every factual statement you add or change against the project itself (source code, the command's own `--help` output, configuration defaults), not against memory or other documentation, and note the file and line that backs each one.
+    - Decide where the new text goes and commit to it: beside the documentation of the most closely related feature or option, in the same form those use (table row, list entry or subsection). Criteria: a reader scanning the existing structure finds it, and it introduces no heading level its neighbours lack.
+    - Place the entry in the "Fully customisable settings" section (lines 168-208): `fast_path` is an object-valued key like `generation`, so add one table row after the `generation` row (line 188) and a short subsection after the `generation` field table (lines 192-200), before the `gather-context.sh` sentence at line 202. Do not add a top-level `##` heading.
+    - Read the `fast_path` block in `skills/prompt-improver/config/settings.default.json` and `runtime-defaults.json`, plus the `fast_path.*` reads and `PROMPT_IMPROVER_*` overrides in `load_settings` (`scripts/lib/settings.sh`). Take the sub-key names, accepted values for `mode`, defaults, and env names from there. `CLAUDE.md` confirms only `fast_path.mode` (ships `off`) and `fast_path.allow_unreviewed`, so any other sub-key needs its own file and line before it is documented.
+    - Match the `generation` subsection's format: a `| Field | Default | Purpose |` table with backticked keys, then one ```json example (the file uses `json` fences for settings) showing `{ "fast_path": { "mode": "…" } }` with a value the source accepts. Use real values from the source, not those inferred from the name.
+    - State the opt-in and fail-open behaviour in the Purpose text: default `off` because the request and repo facts leave the machine (redacted by `pi_jev_redact`), and any Jev error or timeout falls back to the unchanged LLM path. Confirm both in `scripts/fast-path.sh` and `generate-prompt.sh`, which call it before `gather-context.sh` and assembly.
+    - Decide before editing how the merge-rule bullets (lines 204-208) apply: `fast_path` is an object map, so it deep-merges with later layers winning per key. Verify that against `load_settings` and state it only if the code confirms it. Also run `git grep -n -F fast_path docs/ README.md` to find other documents that describe it, and list them rather than editing them (per the escape rule).
+  </approach>
+
+  <requirements>
+    <group name="content">
+      - Every statement added or changed matches the project's current behaviour as confirmed in the source; no value, default, limit or example is invented.
+      - The entry for `fast_path` states what it does, how to set it (exact spelling of the flag, key or variable), its accepted values, and its default when unset.
+    </group>
+    <group name="style">
+      - New and changed text follows the conventions noted in `docs/CUSTOM-BACKENDS.md`: heading levels, list markers, code-fence languages, capitalisation of names and line wrapping.
+      - Commands, flags, file paths, setting names and identifiers are spelled exactly as the project spells them and formatted the way `docs/CUSTOM-BACKENDS.md` formats them elsewhere.
+    </group>
+    <group name="scope">
+      - Only `docs/CUSTOM-BACKENDS.md` changes, plus the companion file listed below if it applies; no source, configuration or test file is edited.
+    </group>
+  </requirements>
+
+  <examples>
+    <example>
+      <input>a reader searches `docs/CUSTOM-BACKENDS.md` for `fast_path`</input>
+      <output>one entry beside the related features or options giving what it does, how to set it, its values, its default and one example, in the same format as its neighbours</output>
+      <reasoning>Documentation is found by scanning the existing structure; an entry in a different place or format is missed.</reasoning>
+    </example>
+    <example>
+      <input>the source shows behaviour that differs from what the request says the document should state</input>
+      <output>the agent stops before editing and reports both versions, citing the source file and line</output>
+      <reasoning>Documentation written to the request instead of the code is wrong the day it ships.</reasoning>
+    </example>
+  </examples>
+
+  <verification>
+    - `git diff --name-only` lists `docs/CUSTOM-BACKENDS.md` and no source, configuration or test file; a changelog entry, if one was added, is the only other file.
+    - `git diff --check -- docs/CUSTOM-BACKENDS.md` prints nothing.
+    - `git diff -U0 -- docs/CUSTOM-BACKENDS.md` shows hunks only in the passages written down before editing; each hunk is named in the final report.
+    - `grep -n -F 'fast_path' docs/CUSTOM-BACKENDS.md` prints the lines that document it, each spelled exactly as the project spells it.
+  </verification>
+</task>
+
+<task id="2" name="regression-coverage-and-changelog" depends-on="1">
+  <description>Record the change where the project keeps its tests and history.</description>
+  <requirements>
+    - In `CHANGELOG.md`: Add an entry for the documentation change only if earlier entries record documentation changes; otherwise leave it untouched.
+  </requirements>
+  <verification>
+    - `bash skills/prompt-improver/scripts/smoke-test.sh` passes.
+    - `git diff --name-only` lists `CHANGELOG.md`.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: task 2 depends on task 1.</strategy>
+  <constraints>
+    - Do not change code, configuration or defaults to make them match the documentation.
+    - Document only behaviour that exists in the project today; do not describe planned, proposed or unreleased features.
+    - Keep the exact text of every heading the request does not ask to rename, so existing links to it keep working.
+  </constraints>
+  <out-of-scope>
+    - Rewording, restyling or reorganising passages of `docs/CUSTOM-BACKENDS.md` that the request does not mention.
+    - Other errors noticed while editing; list them in the final report instead of fixing them.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If the source code or the command's own output contradicts what the request says the documentation should state, stop and report both, with the file and line, instead of choosing one.
+    If `fast_path` has no match in the project's source for its exact spelling, stop and ask: documenting something that does not exist yet is out of scope.
+    If `docs/CUSTOM-BACKENDS.md` states that it is generated from another file, stop and name that file instead of editing the generated output.
+    If other documents repeat the statement you are changing (check with `git grep -n -F` on its key phrase), list them and ask whether to update them too, rather than leaving them contradicting `docs/CUSTOM-BACKENDS.md` or editing them unasked.
+    If the request is ambiguous about which passage to change, or the change would need edits outside documentation, stop and ask rather than guessing.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read `docs/CUSTOM-BACKENDS.md` from the heading above the change to the end of the changed passage and confirm it reads correctly in context, heading levels and list numbering still line up, and every hunk in `git diff` belongs to the requested change.
+  - Re-read every changed file and confirm each project rule listed under conventions still holds.
+  - Run `bash skills/prompt-improver/scripts/smoke-test.sh` and confirm it passes.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails. Fix those and re-run the commands above.
+  - Compare the result against every point in the user request; report done / partial / skipped for each requirement.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

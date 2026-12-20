@@ -1,0 +1,104 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill under skills/prompt-improver/ (no build step), plus mcp/ (TypeScript Cloudflare Worker) and site/ (Astro). CI runs `bash tests/smoke-test.sh`.</project>
+  <scope>Documentation only: docs/CUSTOM-BACKENDS.md, plus a CHANGELOG.md entry. No script, config or test changes.</scope>
+  <conventions>
+    - Settings merge in four layers, later wins: config/runtime-defaults.json → config/settings.default.json → ~/.config/prompt-improver/settings.json → .prompt-improver/settings.json. Every key then has a PROMPT_IMPROVER_* env override, applied last in load_settings (lib/settings.sh). Keys beginning with `//` are comments.
+    - Fast path facts from CLAUDE.md: EXPERIMENTAL; runs from scripts/fast-path.sh when fast_path.mode ≠ off, before context gathering and assembly; ships `off` because the request and repo facts leave the machine (redacted by pi_jev_redact); fails open, so any Jev error or timeout means "not served" and the normal LLM path runs; unreviewed library cells (provenance.reviewed_by: null) are served only with fast_path.allow_unreviewed; tiers A (compiled spec, exit 0), B (gapfill.sh, LLM writes only the gaps), C (grounding block added to the full generation prompt).
+    - Recent commit de12631 added "Clef on Workers AI as a decision-model provider" to the fast path, which is likely why these settings belong in the custom-backends doc.
+    - Related references: skills/prompt-improver/assets/library/SCHEMA.md, docs/investigations/jev-v2-architecture.md, bench/jev/.
+    - Update CHANGELOG.md for user-facing changes.
+  </conventions>
+</context>
+
+<done>docs/CUSTOM-BACKENDS.md has a fast path section that documents every fast_path key the code reads, with its default, allowed values, env override and effect, and `bash tests/smoke-test.sh` still exits 0.</done>
+
+<assumptions>
+  <assumption status="confirmed">Target file is docs/CUSTOM-BACKENDS.md (source: the request).</assumption>
+  <assumption status="confirmed">fast_path.mode ships `off`, and fast_path.allow_unreviewed gates unreviewed library cells (source: CLAUDE.md).</assumption>
+  <assumption status="default" category="scope">Document every key under `fast_path` that the code actually reads, including the decision-model provider keys, not just the two CLAUDE.md names. Reason: a partial table invites users to guess the rest.</assumption>
+  <assumption status="default" category="output format">Add one new section (heading "Fast path (experimental)") with a key table, an example settings.json snippet, and a short privacy note. Leave existing sections unchanged. Reason: the request is additive.</assumption>
+  <assumption status="default" category="failure handling">If docs/CUSTOM-BACKENDS.md does not exist, create it with only this section and say so in the report. Reason: the request names the path explicitly.</assumption>
+  <assumption status="default" category="terminology">Source of truth is the code (lib/settings.sh, scripts/fast-path.sh, compile/*, the config JSON). Where code and CLAUDE.md disagree, document the code's behavior and report the mismatch. Reason: the docs must match runtime behavior.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase, cheapest first, and stop once every key is known:
+  - Read docs/CUSTOM-BACKENDS.md in full to match its heading levels, table style and tone.
+  - Read the `fast_path` object (and any `//` comment keys) in skills/prompt-improver/config/settings.default.json and skills/prompt-improver/config/runtime-defaults.json.
+  - Search skills/prompt-improver/scripts for `fast_path` and `PROMPT_IMPROVER_FAST_PATH` to list every key read, its env override name, valid values, and timeout or cache behavior.
+  - Read scripts/fast-path.sh and scripts/compile/pipeline.sh for what each mode value does, and for the decision-model provider selection (the Clef / Workers AI change in de12631).
+  - Skim docs/investigations/jev-v2-architecture.md only for links. Do not copy benchmark numbers.
+</research>
+
+<task id="1" name="document-fast-path-settings">
+  <description>Add a fast path section to docs/CUSTOM-BACKENDS.md that documents each fast_path setting from the code.</description>
+  <requirements>
+    <group name="content">
+      - One table row per key: key path, default, allowed values, PROMPT_IMPROVER_* env override, effect.
+      - State that the feature is experimental and opt-in, and that `mode` ships `off` because the request and repo facts are sent off the machine after redaction by pi_jev_redact.
+      - Explain fail-open: an error or timeout falls back to the normal generation path with no change in exit codes.
+      - Describe tiers A/B/C in one line each, and give the exit code a tier A result returns (0).
+      - Explain allow_unreviewed in terms of provenance.reviewed_by: null, and link skills/prompt-improver/assets/library/SCHEMA.md.
+      - Document how to select the decision-model provider, using only key names and values found in the code.
+      - Include a minimal .prompt-improver/settings.json example that enables the fast path, using real key names.
+    </group>
+    <group name="style">
+      - Match the existing document's heading depth and table format.
+      - Use relative links to SCHEMA.md and docs/investigations/jev-v2-architecture.md.
+    </group>
+  </requirements>
+  <verification>
+    - `for k in $(jq -r '.fast_path // {} | keys[] | select(startswith("//") | not)' skills/prompt-improver/config/settings.default.json skills/prompt-improver/config/runtime-defaults.json); do grep -q -F "$k" docs/CUSTOM-BACKENDS.md || echo "MISSING $k"; done` prints nothing.
+    - `grep -o 'PROMPT_IMPROVER_FAST_PATH[A-Z_]*' -r skills/prompt-improver/scripts | cut -d: -f2 | sort -u`: each name appears in docs/CUSTOM-BACKENDS.md.
+    - The JSON example in the doc, saved to a temporary file, passes `jq . <file>` with exit 0.
+    - Each relative link added resolves: `test -f` on the target path exits 0.
+  </verification>
+</task>
+
+<task id="2" name="changelog" depends-on="1">
+  <description>Add a CHANGELOG.md entry for the new documentation.</description>
+  <requirements>
+    - One line in the unreleased or top section, following the existing entry format.
+  </requirements>
+  <verification>
+    - `git diff CHANGELOG.md` shows a single added entry mentioning the fast path settings documentation.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: research, then task 1, then task 2.</strategy>
+  <constraints>
+    - Do not document a key, value or env name that you cannot point to in code or config. This doc is what users copy into settings.json.
+    - Do not present the fast path as recommended or default-on. It sends data off the machine.
+    - Do not edit config, scripts, SKILL.md or references/ to make the docs fit. Report mismatches instead.
+    - Leave existing sections of docs/CUSTOM-BACKENDS.md unchanged except for adding a link to the new section in a table of contents, if one exists.
+  </constraints>
+  <out-of-scope>
+    - Changing fast path behavior or defaults.
+    - Documenting library cell authoring beyond linking SCHEMA.md.
+    - README or site/ changes.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If a key's behavior can't be determined from the code, document what is certain, mark the rest "undocumented behavior" in the report, and continue. Do not invent semantics.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read docs/CUSTOM-BACKENDS.md and CHANGELOG.md. Confirm there are no placeholders or TODOs.
+  - No typecheck: documentation change.
+  - Run `bash tests/smoke-test.sh` and confirm exit 0.
+  - Re-run the task 1 verification commands.
+  - Review the diff. List only merge-blocking problems: file, line, why it is wrong, how to show it fails.
+  - Report status for each requirement: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found: (code vs CLAUDE.md mismatches)
+    Unconfirmed: (include where you looked)
+</check>

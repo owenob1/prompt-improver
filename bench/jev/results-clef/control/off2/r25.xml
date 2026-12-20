@@ -1,0 +1,98 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill under skills/prompt-improver/. jq is optional, and every table lookup has a Bash fallback. Also contains mcp/ (TypeScript Cloudflare Worker) and site/.</project>
+  <scope>Read-only investigation of backend and model fallback in skills/prompt-improver/scripts/generate-prompt.sh, skills/prompt-improver/scripts/lib/settings.sh, skills/prompt-improver/config/runtime-defaults.json and skills/prompt-improver/scripts/backends/claude.sh. No code changes.</scope>
+  <conventions>
+    From CLAUDE.md:
+    - Resolution order: --model or per-prompt model:id, then settings.backend when not auto, then the host CLI, otherwise exit 3 with HOST_BOUNCE:NO_HEADLESS.
+    - On failure the loop walks a model cascade on the current CLI. An account-level limit, as opposed to a retryable one, skips the rest of that CLI and moves to the next preferred_backends entry on PATH.
+    - A fallback CLI gets its own default model through _model_for_backend.
+    - Classification lives in is_account_limit_failure, is_model_retryable_failure and is_rate_limit_message_only. It reads stdout and stderr, and it sniffs output even on exit 0.
+    - Tables live in runtime-defaults.json: model_fallback_chains, limit_detection, cascade_scan_order, preferred_backends and default_models. Bash fallbacks include get_model_fallback_chain and _PI_BUILTIN_DEFAULT_MODELS_*.
+    - Exit 3 with HOST_BOUNCE:RATE_LIMITED means the host finishes the request in-session.
+    - Smoke groups [19]–[24] drive the orchestrator against stub CLIs using STUB_MODE[_name] and STUB_LIMIT_MODELS.
+  </conventions>
+</context>
+
+<done>The user has a written explanation, with a file:line citation for every claim, of what happens step by step when the claude backend returns a weekly-limit message, including the final exit code and stdout prefix. No repository file has changed.</done>
+
+<assumptions>
+  <assumption status="confirmed">The question asks for an explanation, not a change. (source: the request)</assumption>
+  <assumption status="default" category="terminology">"Weekly limit" means Claude's usage-cap message as matched by limit_detection. Whether it classifies as account-level or retryable must be read from the patterns, not assumed. Reason: the answer branches on that classification.</assumption>
+  <assumption status="default" category="scope">Cover both the jq path and the no-jq Bash fallback, and flag any place where the two disagree. Reason: CLAUDE.md requires them to match, and drift there is the likeliest surprise.</assumption>
+  <assumption status="default" category="scope">Explain shipped defaults only. Mention user overrides (settings layers and PROMPT_IMPROVER_* env) only where they change the outcome. Reason: the answer stays the same for an unconfigured install.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase. Do not use the web; the answer lives in this repo.
+  1. Read CLAUDE.md, the Backend/model resolution and Settings sections.
+  2. Run one batch of targeted searches and stop once the call sites are known:
+     rg -n "is_account_limit_failure|is_model_retryable_failure|is_rate_limit_message_only|_model_for_backend|get_model_fallback_chain|cascade_scan_order|preferred_backends|RATE_LIMITED" skills/prompt-improver/scripts
+  3. Read in full: the limit_detection, model_fallback_chains, cascade_scan_order, preferred_backends and default_models entries in skills/prompt-improver/config/runtime-defaults.json, and the matching Bash fallbacks in lib/settings.sh.
+  4. Read the smoke cases in groups [19]–[24] that use STUB_LIMIT_MODELS or a limit STUB_MODE.
+</research>
+
+<task id="1" name="trace-weekly-limit-fallback">
+  <description>Trace the code path that runs from a claude backend attempt returning a weekly-limit message to the final exit of generate-prompt.sh, then explain it.</description>
+  <requirements>
+    <group name="classification">
+      - Quote the limit_detection pattern(s) that would match a weekly or usage-cap message. State whether that message is account-level, model-retryable or message-only, and which function decides.
+      - State how an exit-0 response that contains the limit text is handled.
+    </group>
+    <group name="cascade">
+      - List the shipped claude fallback chain in order, starting from the requested id.
+      - State whether an account-level limit skips the remaining claude models. Cite the line that breaks out of the chain.
+      - Name the next backend chosen: the preferred_backends or cascade_scan_order order, the PATH check, and the model it gets from _model_for_backend.
+    </group>
+    <group name="terminal-outcomes">
+      - Give the exit code and stdout prefix for three cases: (a) a later CLI succeeds, (b) every CLI is limited, (c) no other CLI is on PATH.
+    </group>
+    <group name="output">
+      - Answer in prose plus a numbered step list. Put file:line on every factual claim.
+      - Mark anything inferred rather than read as "inferred".
+    </group>
+  </requirements>
+  <examples>
+    <example>
+      <input>Claim: "an account limit moves to the next backend"</input>
+      <output>"On an account-level match (lib/settings.sh:NNN), the loop sets a skip flag and continues to the next preferred_backends entry (generate-prompt.sh:NNN)."</output>
+      <reasoning>This version cites both the classifier and the branch. An uncited paraphrase of CLAUDE.md would add nothing beyond what the user can already read.</reasoning>
+    </example>
+    <example>
+      <input>The jq table and the Bash fallback list different claude chains</input>
+      <output>Report both chains under Found, with both locations, and say which one runs when jq is absent.</output>
+      <reasoning>This is a real divergence that changes behaviour. The explanation should surface it, not pick one silently.</reasoning>
+    </example>
+  </examples>
+  <verification>
+    - Run `rg -n "weekly|usage limit|limit" skills/prompt-improver/config/runtime-defaults.json` and confirm the quoted pattern appears verbatim.
+    - Optional empirical check: run the relevant smoke case, for example `bash skills/prompt-improver/scripts/smoke-test.sh`, and note the group [19]–[24] line that covers an account-limit cascade. Report the pass or fail output as it appears.
+    - Run `git status --porcelain` and confirm the output is empty.
+  </verification>
+</task>
+
+<execution>
+  <constraints>
+    - This task is read-only. Do not edit tables, scripts or tests, even if you find a mismatch. Report the mismatch instead.
+    - Base the answer on the code, not on CLAUDE.md alone. CLAUDE.md summarizes the code and can lag behind it.
+    - Do not run generate-prompt.sh against a real claude CLI. That would spend the user's quota. Use the stub smoke tests if you need empirical evidence.
+  </constraints>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If no limit_detection pattern matches weekly-limit wording, say so once. Then explain what classification the message would fall to, and continue with the rest of the trace. Do not invent a pattern.
+  </escape>
+</execution>
+
+<check>
+  - Confirm no files were changed (`git status --porcelain` is empty).
+  - Confirm every claim in the answer carries a file:line citation or the label "inferred".
+  - Report status for each requirement group: classification, cascade, terminal-outcomes, output.
+  - Report:
+    Blocked on me:
+    Changed: none
+    Found: (including any jq vs Bash fallback divergence)
+    Unconfirmed: (including where you looked)
+</check>

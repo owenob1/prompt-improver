@@ -1,0 +1,20 @@
+fast-path: jev L1 3472ms, prior cache, L1b 1150ms — triage=rough cell=none fit=? target=none multi=0.9582 clarity=1.0873 risk=1.0588 complexity=2.6093
+fast-path: tier C: multi-part request (0.9582); LLM (high tier) with Jev grounding (4926ms)
+Gathered deterministic project context (4478 bytes).
+Using backend: claude via host CLI (claude) (model: opus)
+Trying backend: claude (model: opus)
+PASS: task blocks found (4)
+PASS: all tasks have verification (4/4)
+PASS: check block present
+PASS: typecheck/static-analysis command found
+PASS: escape clause present
+PASS: done line present
+PASS: stops block present
+PASS: assumptions block present
+WARN: 2 open questions in <assumptions> — ask the user before carrying out the spec
+PASS: check block re-reads changed files
+WARN: prompt exceeds 120 lines (151) without phasing
+WARN: UI-related task missing visual verification requirement
+WARN: complex prompt (4 tasks) with no failure mode documentation — consider adding <known_failure_modes>
+
+VALIDATION: PASS (4 warning(s))

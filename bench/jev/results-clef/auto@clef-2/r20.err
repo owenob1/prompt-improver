@@ -1,0 +1,18 @@
+fast-path: jev L1 1266ms, prior cache, L1b 586ms — triage=trivial cell=ci.workflow fit=true target=.github/workflows/ci.yml multi=0.0042 clarity=1.8382 risk=0.4396 complexity=0.5946
+fast-path: compiled ci.workflow: 33/48 items, 15 dropped by guards or slots; gaps=0 valid=true warnings=6
+fast-path: tier A: compiled from ci.workflow in 2386ms (L0 162ms, Jev 1997ms)
+PASS: task blocks found (1)
+PASS: all tasks have verification (1/1)
+PASS: check block present
+WARN: no typecheck command found — add tsc/mypy/cargo check when the project is typed, or note N/A for script-only repos
+PASS: escape clause present
+PASS: done line present
+PASS: stops block present
+WARN: unpinned "latest" without a <research> step — look the version up and pin it
+WARN: no <assumptions> block — list the gaps the request leaves open, each confirmed, default or ask
+WARN: spec runs tests but does not protect them — say tests may not be skipped, loosened or special-cased to get a pass
+PASS: check block re-reads changed files
+WARN: check block missing typecheck or explicit N/A verification
+WARN: UI-related task missing visual verification requirement
+
+VALIDATION: PASS (6 warning(s))

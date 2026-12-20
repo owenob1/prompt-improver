@@ -1,0 +1,112 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill under skills/prompt-improver/, plus mcp/ (a TypeScript Cloudflare Worker serving the skill over MCP) and site/ (an Astro + shadcn/ui info page served by that Worker at /). Tests: bash tests/smoke-test.sh (full suite, what CI runs) and cd mcp &amp;&amp; npm ci &amp;&amp; npm run typecheck &amp;&amp; npm test.</project>
+  <scope>Unknown. The supplied project context names no dashboard, no database and no query layer. The code that runs "the dashboard query" has to be located before any change.</scope>
+  <conventions>
+    - Bash 3.2 compatibility: no mapfile, no ${var,,}, guard empty arrays under set -u.
+    - Do not pipe large strings into grep -q under set -o pipefail; use [[ "$VAR" == *"needle"* ]].
+    - Use printf '%s\n' rather than echo for user text; use POSIX grep classes only.
+    - mcp/src/validate.ts and mcp/src/assemble.ts are line-for-line ports of the Bash scripts; changing one side means changing both.
+    - User-facing changes get a CHANGELOG.md entry.
+  </conventions>
+  <current-behavior>The dashboard query takes 8 seconds (source: the request).</current-behavior>
+  <desired-behavior>The same query returns the same results in measurably less time.</desired-behavior>
+</context>
+
+<done>The dashboard query's median wall-clock time over 3 runs is lower than the 8-second baseline on the same input and machine, its output is identical to the unchanged version, and bash tests/smoke-test.sh exits 0.</done>
+
+<assumptions>
+  <assumption status="confirmed">Current run time is 8 seconds. (source: the request)</assumption>
+  <assumption status="ask" category="scope">Which dashboard and which query is this, and where does its code live? The deterministic context shows no dashboard in this repo. Likely: a page or endpoint under mcp/ or site/, or a dashboard in a different repository.</assumption>
+  <assumption status="default" category="target">No target time was given: success is a measured reduction against the baseline, reported as before/after medians. Reason: inventing a number would let the run stop early or chase an unreachable goal.</assumption>
+  <assumption status="default" category="behaviour">Results, row order, errors and the query's interface stay identical. Reason: "speed it up" asks for performance, not different output.</assumption>
+  <assumption status="default" category="scope">No new runtime dependency, cache service or index on shared infrastructure without approval. Reason: those change deployment, not just code.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase, cheapest tier first, and stop once the query's source is known:
+  - Read CLAUDE.md, AGENTS.md and README.md for any mention of a dashboard, metrics, analytics or database.
+  - One batch of targeted searches: git grep -n -i -e dashboard -e "SELECT " -e D1 -e KV -- mcp site bench docs
+  - If the query lives in mcp/, read mcp/wrangler config for bindings (D1, KV, Analytics Engine) to learn what database it runs against.
+  Record the file and line of the query, the data store it hits, and how to run it locally before task 1 starts.
+</research>
+
+<task id="1" name="baseline-and-reference">
+  <description>Capture the unchanged query's behaviour and timing so every later change can be checked against them.</description>
+  <requirements>
+    - In a git worktree of HEAD, run the query on a representative input and record stdout, stderr, exit code and any written files into before/, plus empty-input, single-row and invalid-input cases.
+    - Fix one benchmark command; run it at least 3 times and record the median wall-clock time with the exact command.
+    - Capture the query plan (EXPLAIN QUERY PLAN for SQLite/D1, EXPLAIN ANALYZE for Postgres, or the store's equivalent).
+    - Profile and list the steps that account for most of the 8 seconds, each with its measured share.
+  </requirements>
+  <verification>
+    - ls before/ shows captures for the benchmark, empty, single-row and invalid cases
+    - The task report shows 3 timings, their median, and the exact benchmark command
+  </verification>
+</task>
+
+<task id="2" name="optimise-measured-hotspot" depends-on="1">
+  <description>Change only the steps the profile shows as dominant, largest first, one revertible step at a time.</description>
+  <requirements>
+    - Look first for full scans, missing indexes, N+1 per-row queries, and row estimates far from actual counts.
+    - After each change, re-run the benchmark and the reference comparison; keep the change only if both pass.
+  </requirements>
+  <acceptance_criteria>
+    - WHEN the changed query runs on the captured inputs, the system SHALL produce output for which diff -r before/ after/ prints nothing.
+    - WHEN the query has ORDER BY, the system SHALL return rows in the same order as before.
+    - IF the input is invalid or missing, THEN the system SHALL return the same error message and exit code as the unchanged version.
+    - The benchmark SHALL show a lower median of 3 runs than the task 1 baseline on the same machine.
+  </acceptance_criteria>
+  <verification>
+    - diff -r before/ after/ prints nothing
+    - Benchmark command run 3 times: median below the recorded baseline
+    - The new query plan shows the intended change (for example an index search replacing a scan)
+    - bash tests/smoke-test.sh exits 0
+    - If mcp/ changed: cd mcp &amp;&amp; npm run typecheck &amp;&amp; npm test exits 0
+  </verification>
+</task>
+
+<task id="3" name="changelog" depends-on="2">
+  <description>Add a CHANGELOG.md entry stating the improvement, the before and after medians, and the input they were measured on.</description>
+  <verification>
+    - git diff CHANGELOG.md shows one new entry with both numbers
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: research, baseline, optimise, changelog. Each optimisation is its own revertible step.</strategy>
+  <constraints>
+    - Do not remove edge-case handling, error checks or input validation to gain speed.
+    - Do not add a cache layer, new binding or new dependency; if the only win needs one, report it with its measured gain instead.
+    - Do not create indexes or run migrations against a remote or production database; apply them only to a local copy.
+    - Tests check correctness: implement the general logic, and do not delete, skip or loosen existing assertions to get a pass; if a test is wrong, report it.
+  </constraints>
+  <out-of-scope>
+    - Renaming, reformatting or restructuring code the profile does not show as a cost.
+    - UI changes to the dashboard beyond what the query change requires.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, running anything against a remote database, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If no dashboard query exists in this repository, say so once with where you searched, and stop rather than optimising an unrelated query.
+    If no representative input can be built without production data or credentials, ask for one instead of optimising without measurement.
+    If run-to-run variation exceeds the measured gain, report the gain as not measurable.
+    If the only changes that help would alter output, ordering, errors or the interface, present them with their measured gains instead of applying them.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read every changed file; confirm no placeholders, commented-out logic or removed validation.
+  - Run bash tests/smoke-test.sh, and cd mcp &amp;&amp; npm run typecheck &amp;&amp; npm test if mcp/ changed.
+  - Re-run diff -r before/ after/ and the 3-run benchmark on both versions.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails. Fix those and re-run the commands above.
+  - Report each requirement as done / partial / skipped, with before and after medians and the benchmark command.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed: (include where you searched for the query)
+</check>

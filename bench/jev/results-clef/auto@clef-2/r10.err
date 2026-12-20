@@ -1,0 +1,19 @@
+fast-path: jev L1 1094ms, prior cache, L1b 743ms — triage=rough cell=none fit=? target=none multi=0.0531 clarity=1.3711 risk=1.1057 complexity=1.7906
+fast-path: tier C: no library cell matches; LLM (high tier) with Jev grounding (2153ms)
+Gathered deterministic project context (4478 bytes).
+Using backend: claude via host CLI (claude) (model: opus)
+Trying backend: claude (model: opus)
+PASS: task blocks found (2)
+PASS: all tasks have verification (2/2)
+PASS: check block present
+PASS: typecheck/static-analysis command found
+PASS: escape clause present
+PASS: done line present
+PASS: stops block present
+PASS: assumptions block present
+WARN: 2 open questions in <assumptions> — ask the user before carrying out the spec
+PASS: check block re-reads changed files
+WARN: check block missing requirement-by-requirement status reporting
+WARN: UI-related task missing visual verification requirement
+
+VALIDATION: PASS (3 warning(s))

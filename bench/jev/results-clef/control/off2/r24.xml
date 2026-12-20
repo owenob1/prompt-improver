@@ -1,0 +1,121 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill under skills/prompt-improver/, plus mcp/ (TypeScript Cloudflare Worker serving the skill over MCP) and site/ (Astro + shadcn/ui info page served at /). Also present: bench/, docs/, tests/.</project>
+  <scope>Unknown. The deterministic context names no dashboard, database, or query layer in this repository. The slow "dashboard query" may live in mcp/, site/, bench/ (e.g. bench/report.sh, bench/jev/report.sh), or in a different project entirely.</scope>
+  <conventions>
+    - Full suite: `bash tests/smoke-test.sh`. MCP server: `cd mcp && npm ci && npm run typecheck && npm test`.
+    - Bash must run on Bash 3.2 (macOS): no mapfile, no `${var,,}`, guard empty arrays under `set -u`.
+    - Use `grep … <<<"$VAR"` and `printf '%s\n'`, never `echo "$VAR" | grep`. Avoid early-exiting `grep -q` on piped large strings under `set -o pipefail`.
+    - Update CHANGELOG.md for user-facing changes.
+  </conventions>
+  <current-behavior>The dashboard query takes about 8 seconds (source: the request). Where it runs, against what data, and how it was measured are not stated.</current-behavior>
+  <desired-behavior>The same query returns identical results in less time, with the target set by the user.</desired-behavior>
+</context>
+
+<done>The identified dashboard query returns byte-identical results to the pre-change version, a repeatable timing command shows it at or under the agreed target, and the relevant test suite exits 0.</done>
+
+<assumptions>
+  <assumption status="confirmed">Current latency is about 8 seconds (source: the request).</assumption>
+  <assumption status="ask" category="scope">Which dashboard and which query is this, and is it in this repository? Likely: a bench/ report script (bench/report.sh or bench/jev/report.sh) or a query in a different project.</assumption>
+  <assumption status="ask" category="target">What latency counts as fast enough, and measured where (local, CI, deployed Worker)? Likely: under 1 second locally, or under 2 seconds p95 in production.</assumption>
+  <assumption status="default" category="failure-handling">Output must stay identical, including ordering and empty-result behaviour. Reason: a speed-up that changes what the dashboard shows is a regression, not an optimisation.</assumption>
+  <assumption status="default" category="scope">No new dependencies, no schema migrations, and no caching layer that can serve stale data unless the user approves. Reason: each is a one-way design change beyond a speed fix.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase, cheapest first, stopping once the query is located:
+  - Read CLAUDE.md, AGENTS.md, and the README for any mention of a dashboard or report.
+  - One batch of targeted searches (rg) for "dashboard", "report", "query" across mcp/, site/, bench/, skills/. Stop when the target file is known.
+  - If nothing matches, the query is not in this repository: report that and stop on the scope question.
+</research>
+
+<task id="1" name="locate-and-baseline">
+  <description>Find the query, reproduce the 8-second run, and record a baseline.</description>
+  <requirements>
+    - Name the file and line of the query and the data it reads.
+    - Write a repeatable timing command (e.g. `time bash bench/report.sh …`, or a scripted request) and run it 3 times; record min/median.
+    - Save the current output to a file under a scratch path (not committed) as the correctness oracle.
+  </requirements>
+  <verification>
+    - Run the timing command 3 times; median is within 20% of 8 seconds, or the discrepancy is reported.
+    - The saved baseline output file exists and is non-empty (or the query legitimately returns empty, stated).
+  </verification>
+</task>
+
+<task id="2" name="find-root-cause" depends-on="1">
+  <description>Measure where the 8 seconds go before changing anything.</description>
+  <requirements>
+    - Profile with the tool that fits the code: `bash -x`/per-stage `time` for shell pipelines, EXPLAIN/query plan for SQL, timing logs for TypeScript.
+    - Name the top cost with its measured share of total time (e.g. "jq invoked once per row: 6.1s of 8.0s").
+  </requirements>
+  <examples>
+    <example>
+      <input>A Bash loop calls jq once per line of a 5,000-line JSONL file.</input>
+      <output>Root cause: process spawn per row. Fix: one jq invocation over the whole file.</output>
+      <reasoning>Measured cost is fork/exec, not the filter; batching removes it without changing output.</reasoning>
+    </example>
+    <example>
+      <input>A SQL query full-scans a table filtered on an unindexed column.</input>
+      <output>Root cause: missing index. Fix proposal: an index, raised to the user because it is a schema change.</output>
+      <reasoning>Schema changes are defaulted out of scope, so this needs approval rather than a silent migration.</reasoning>
+    </example>
+    <example>
+      <input>Profiling shows time spread evenly, no stage over 15%.</input>
+      <output>No single fix; report the breakdown and the two largest stages with estimated gains.</output>
+      <reasoning>Optimising without a dominant cost risks churn for small gains; the user decides.</reasoning>
+    </example>
+  </examples>
+  <verification>
+    - The report states the top cost with seconds measured, from a command that can be re-run.
+  </verification>
+</task>
+
+<task id="3" name="apply-fix" depends-on="2">
+  <description>Fix the measured bottleneck and prove output is unchanged.</description>
+  <acceptance_criteria>
+    - WHEN the timing command from task 1 is run 3 times after the change, the median SHALL be at or under the agreed target.
+    - WHEN the query output after the change is compared with `diff` against the baseline file, the diff SHALL be empty.
+    - IF the query receives empty input, THEN it SHALL produce the same output as before the change.
+  </acceptance_criteria>
+  <verification>
+    - Run the timing command 3 times; report before/after median.
+    - `diff baseline-output new-output` — exits 0.
+    - `bash tests/smoke-test.sh` — exits 0.
+    - If mcp/ changed: `cd mcp && npm ci && npm run typecheck && npm test` — exits 0.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential. Task 3 changes only what task 2 measured.</strategy>
+  <constraints>
+    - Fix only the measured bottleneck; do not rewrite unrelated code in the same file.
+    - Keep Bash 3.2 and BSD grep compatibility in any shell change.
+    - Tests check correctness: implement the general logic, and do not delete, skip or loosen existing assertions to get a pass; if a test is wrong, report it.
+  </constraints>
+  <out-of-scope>
+    - New dependencies, schema migrations, or caching layers without user approval.
+    - Changes to SKILL.md or references/ content.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user (query not found, no target agreed), or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If the query is not in this repository, or the target cannot be reached without an out-of-scope change, name it once with the measured numbers and continue with every part that is not blocked. Do not invent a workaround.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read every changed file; confirm no placeholders, commented-out logic, or debug timing left in.
+  - Run `bash tests/smoke-test.sh`, and the mcp/ commands if mcp/ changed.
+  - Re-run the timing command and the baseline diff.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails.
+  - Update CHANGELOG.md if the change is user-facing.
+  - Report status for each acceptance criterion: done / partial / skipped, with before/after timings.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

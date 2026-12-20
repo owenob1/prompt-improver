@@ -1,0 +1,17 @@
+fast-path: jev L1 1342ms, prior cache, L1b 679ms — triage=rough cell=none fit=? target=none multi=0.0142 clarity=1.453 risk=0.3361 complexity=0.8721
+fast-path: tier C: no library cell matches; LLM (low tier) with Jev grounding (2313ms)
+Gathered deterministic project context (4478 bytes).
+Using backend: claude via host CLI (claude) (model: sonnet)
+Trying backend: claude (model: sonnet)
+PASS: task blocks found (3)
+PASS: all tasks have verification (3/3)
+PASS: check block present
+PASS: typecheck/static-analysis command found
+PASS: escape clause present
+PASS: done line present
+PASS: stops block present
+PASS: assumptions block present
+WARN: weak modal (should/may/might/could) in acceptance criteria — use SHALL with an observable result, or move the gap to <assumptions>
+PASS: check block re-reads changed files
+
+VALIDATION: PASS (1 warning(s))

@@ -1,0 +1,122 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill under `skills/prompt-improver/`, a TypeScript Cloudflare Worker MCP server in `mcp/`, and an Astro + shadcn/ui info page in `site/`. CI runs `bash tests/smoke-test.sh` (full suite) and `cd mcp && npm ci && npm run typecheck && npm test` (MCP job).</project>
+  <scope>Tests for the invoice calculator only, covering discounts and tax rounding. The deterministic context does not name any invoice calculator file, and nothing in the described architecture (skill scripts, MCP server, info page) computes invoices. Its location is unconfirmed.</scope>
+  <conventions>
+    - Bash test code: Bash 3.2 compatible (no `mapfile`, no `${var,,}`, use `${arr[@]+"${arr[@]}"}` on possibly-empty arrays), `printf '%s\n'` instead of `echo` for data, `[[ "$VAR" == *"needle"* ]]` instead of piping into `grep -q` under `pipefail`, POSIX classes only (`[[:space:]]`, no `\s`/`\b`).
+    - TypeScript tests in `mcp/` run through `npm test` and `npm run typecheck`.
+    - Update `CHANGELOG.md` only for user-facing changes. New tests alone are not user-facing.
+  </conventions>
+  <current-behavior>Discount and tax-rounding behaviour of the invoice calculator has no or partial test coverage.</current-behavior>
+  <desired-behavior>Every discount and tax-rounding path in the calculator has a named test that asserts an exact value.</desired-behavior>
+</context>
+
+<done>Each discount and tax-rounding path in the invoice calculator has at least one named test asserting an exact amount, the calculator's test command and the CI suite exit 0 three runs in a row, and `git status --porcelain` lists only test files and fixtures.</done>
+
+<assumptions>
+  <assumption status="confirmed">Scope is discounts and tax rounding in the invoice calculator (source: the request).</assumption>
+  <assumption status="confirmed">CI runs `bash tests/smoke-test.sh` and, for `mcp/`, `npm run typecheck && npm test` (source: CLAUDE.md).</assumption>
+  <assumption status="ask" category="scope">Where is the invoice calculator? Nothing in this repository's documented layout computes invoices. Likely: a file in a different repository, or a module in this repo not covered by CLAUDE.md.</assumption>
+  <assumption status="default" category="failure handling">Tests pin the calculator's current behaviour. A result that looks wrong (for example, a rounded total that is off by one cent) is reported in Found, not fixed. Reason: the request asks for coverage, not a behaviour change.</assumption>
+  <assumption status="default" category="comparison rules">Money is asserted as exact values in the calculator's own representation (integer minor units or decimal strings), never with float tolerance. Reason: rounding bugs are exactly the one-cent differences a tolerance would hide.</assumption>
+  <assumption status="default" category="ordering">The tests cover whatever discount/tax order the code implements (discount before tax or after tax) and name that order in the test name. Reason: the order decides the expected totals, and the request does not fix it.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase, cheapest first, and stop once the calculator and its existing tests are known:
+  - Read `CLAUDE.md` and `AGENTS.md` (already summarised above) and any nested agent instruction file near the calculator.
+  - One batch of targeted searches: `git grep -n -i -e invoice -e 'tax' -e 'discount' -- ':!skills/prompt-improver/references' ':!bench'`, and `git ls-files | rg -i 'invoice|tax|discount'`.
+  - Read the calculator source and every existing test that imports or calls it. List its entry points, its rounding call (`Math.round`, `toFixed`, a decimal library, `printf "%.2f"`), and where rounding happens (per line, per tax rate, or on the invoice total).
+  Record the file path, entry points, rounding mode and rounding point before task 1 starts.
+</research>
+
+<task id="1" name="map-discount-and-rounding-paths">
+  <description>Turn the calculator's discount and tax-rounding logic into a list of behaviours to test, before writing any test.</description>
+  <requirements>
+    - List each discount type the code supports (percentage, fixed amount, per line, whole invoice, stacked or capped), with the source line that implements it.
+    - List each rounding point and the mode used there (half-up, half-even, truncation), with the source line.
+    - Mark each behaviour as already covered (name the existing test) or uncovered.
+  </requirements>
+  <verification>
+    - The list cites a `file:line` for every behaviour, and `git grep -n` on each cited symbol returns that line.
+    - `git status --porcelain` is empty after this task (no files changed).
+  </verification>
+</task>
+
+<task id="2" name="add-discount-and-rounding-tests" depends-on="1">
+  <description>Add tests for every uncovered behaviour from task 1, in the calculator's existing test file or next to it, using its existing runner.</description>
+  <examples>
+    <example>
+      <input>Line of 3 × 19.99 with a 10% discount and 10% tax, rounding to 2 decimals</input>
+      <output>A test named for the case (for example "percentage discount then tax rounds the line total") that asserts the exact total the code produces, written as a literal, with a comment showing the arithmetic (59.97 → 53.973 → …).</output>
+      <reasoning>The expected value is a literal derived by hand, not recomputed with the same formula as the code, so a formula bug cannot also pass the test.</reasoning>
+    </example>
+    <example>
+      <input>An amount that lands exactly on a half cent, such as 0.125 or 2.675 before rounding</input>
+      <output>One test per half-cent case that asserts which way it rounds, and names the mode in the test name ("rounds half-cent up" or "rounds half to even").</output>
+      <reasoning>Half-cent inputs are where half-up and banker's rounding disagree and where binary floats misrepresent decimals (2.675 is stored as 2.67499…). Such a case is the boundary that tells the rounding modes apart.</reasoning>
+    </example>
+    <example>
+      <input>A fixed discount larger than the line or invoice subtotal</input>
+      <output>A test asserting the code's actual result (clamped to 0, negative total, or a thrown error), with the observed behaviour reported in Found if it allows a negative total.</output>
+      <reasoning>This is an edge case where the right answer is a business decision, so the test pins what exists and the report surfaces it instead of the agent picking a rule.</reasoning>
+    </example>
+  </examples>
+  <acceptance_criteria>
+    - WHEN the calculator's test command runs, the runner SHALL list each new test by a name that states the discount or rounding behaviour it covers, and SHALL exit 0.
+    - WHEN a test covers a rounding case, the test SHALL assert an exact literal amount, with no float tolerance.
+    - WHEN any single new test runs alone, it SHALL pass with the same result as in the full run.
+    - IF the runner lists test files explicitly (for example a smoke-test group list), THEN the new file SHALL be registered there so that the CI command runs it with no extra flags.
+  </acceptance_criteria>
+  <requirements>
+    <group name="coverage">
+      - At least one test per uncovered behaviour from task 1, including: zero discount, 100% discount, discount larger than the subtotal, discount stacking if supported, a half-cent case at every rounding point, multiple lines whose per-line rounding differs from rounding the total, and zero tax.
+    </group>
+    <group name="isolation">
+      - No dependence on current time, random values, locale or machine paths unless the test fixes them; no shared mutable state between tests.
+    </group>
+  </requirements>
+  <verification>
+    - Run the calculator's test command three times in a row; each run exits 0 with the same pass list.
+    - If the calculator is in `mcp/`: `cd mcp && npm run typecheck && npm test` exits 0.
+    - If the calculator is Bash: `bash tests/smoke-test.sh` exits 0 and its output names the new checks.
+    - `git status --porcelain` lists only test files, fixtures and test helpers.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: task 2 depends on the behaviour map from task 1.</strategy>
+  <constraints>
+    - Tests check correctness. Implement the general logic of each test, and do not delete, skip or loosen existing assertions to get a pass; if an existing test is wrong, report it instead of changing it.
+    - Do not modify the calculator source. A suspected bug is a Found item with the failing input and both amounts.
+    - Write expected amounts as hand-derived literals, not by calling the code or copying its formula into the test.
+    - Do not add a new test framework or dependency; use the runner the calculator's tests already use.
+  </constraints>
+  <out-of-scope>
+    - Fixing tests that already fail or are flaky.
+    - Coverage for calculator behaviour other than discounts and tax rounding.
+    - Refactoring the calculator to make it easier to test.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop and ask if the research step does not find an invoice calculator in this repository. Do not create one to test.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If a new test passes on some runs and fails on others, name it once with the failing output and continue with the rest; do not add retries, sleeps or looser assertions to hide it. If the code's discount or rounding behaviour contradicts the request, name the contradiction once and keep testing the current behaviour.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read every changed test file. Confirm there are no placeholder tests, empty bodies, skipped cases or tolerance-based money assertions.
+  - Run the calculator's test command (and `cd mcp && npm run typecheck && npm test` if it lives in `mcp/`, or `bash tests/smoke-test.sh` if it is Bash) and confirm exit 0.
+  - Run `git status --porcelain` and confirm only test files, fixtures and helpers changed.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails. Fix those and re-run the commands above.
+  - Report status for each behaviour from task 1: covered by a new test / already covered / skipped (with reason).
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed: (include where you searched for the calculator)
+</check>

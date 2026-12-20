@@ -1,0 +1,105 @@
+<context>
+  <project>Astro + shadcn/ui info page in `site/`, served at `/` by the TypeScript Cloudflare Worker in `mcp/`. The rest of the repo is a pure-Bash Agent Skill.</project>
+  <scope>`site/src/components/ui/button.tsx` (the default/primary variant) and `site/src/styles/global.css` (the dark-mode theme tokens). Both paths come from a classifier and must be confirmed before editing.</scope>
+  <current-behavior>In dark mode the primary button's text and background have too little contrast. No measured ratio was supplied.</current-behavior>
+  <desired-behavior>In dark mode the primary button text meets WCAG 2.2 AA against its background in the default, hover and focus states. Light mode looks the same as before.</desired-behavior>
+  <conventions>CLAUDE.md: update `CHANGELOG.md` for user-facing changes. Installable skill content stays under `skills/prompt-improver/`, and this task does not touch it.</conventions>
+</context>
+
+<done>The primary button's dark-mode text and background reach a contrast ratio of at least 4.5:1 in the default, hover and focus states, measured from the computed colours and recorded in the report. Light mode is unchanged, the site builds, and `bash tests/smoke-test.sh` exits 0.</done>
+
+<assumptions>
+  <assumption status="confirmed">The problem is the primary button in dark mode only (source: the request).</assumption>
+  <assumption status="default" category="terminology">"Primary button" means the shadcn `Button` default variant, which uses the `--primary` and `--primary-foreground` tokens. Reason: that is the shadcn convention. Confirm by reading `button.tsx`.</assumption>
+  <assumption status="default" category="ranges">The target is WCAG 2.2 AA, at least 4.5:1 for button label text, and at least 3:1 for the focus ring against the page background. Reason: these are the standard thresholds, and the request gives no number.</assumption>
+  <assumption status="default" category="scope">The fix changes the dark-mode token values, not the component classes. Other components that use `--primary` in dark mode will change too, and each one is listed in the report. Reason: a token fix keeps the theme consistent.</assumption>
+  <assumption status="default" category="ordering">Keep the brand hue and change lightness or chroma first. Reason: this keeps the visual identity, and a reviewer can overturn it.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase, stopping once the token source is known:
+  - Read `site/src/styles/global.css` and find the dark-mode block (`.dark` or a `prefers-color-scheme: dark` media query). Record the current `--primary` and `--primary-foreground` values and their colour format (oklch, hsl or hex).
+  - Read `site/src/components/ui/button.tsx` and confirm which classes the default variant uses, including the hover (for example `hover:bg-primary/90`) and focus-visible ring.
+  - Read `site/package.json` for the build and typecheck scripts. Run `rg -n "primary" site/src` to list the other consumers of the token.
+</research>
+
+<task id="1" name="dark-primary-contrast">
+  <description>Raise the contrast of the dark-mode primary button to WCAG AA by adjusting the dark theme tokens, and leave light mode alone.</description>
+
+  <approach>
+    Commit before editing:
+    - Change `--primary` and/or `--primary-foreground` inside the dark-mode block of `global.css`. Do not edit the variant classes in `button.tsx` unless the hover opacity alone pushes that state below 4.5:1.
+    - Rejected: hard-coding `dark:` colour classes on the Button. That forks the theme and leaves the other consumers of `--primary` inconsistent.
+  </approach>
+
+  <acceptance_criteria>
+    - WHILE dark mode is active, the default-variant Button SHALL render label text at a contrast ratio of at least 4.5:1 against its background.
+    - WHILE dark mode is active and the Button is hovered, its label SHALL keep a contrast ratio of at least 4.5:1 against the blended hover background.
+    - WHILE dark mode is active and the Button has keyboard focus, its focus ring SHALL have a contrast ratio of at least 3:1 against the page background.
+    - WHILE light mode is active, the Button's computed `background-color` and `color` SHALL equal the values recorded before the change.
+  </acceptance_criteria>
+
+  <examples>
+    <example>
+      <input>Dark `--primary` is a mid-saturation brand blue and `--primary-foreground` is near-white. Measured 3.1:1.</input>
+      <output>Darken `--primary` (lower its L in oklch) until white text reaches at least 4.5:1, and keep the hue.</output>
+      <reasoning>The foreground is already at the light extreme, so the background has to move. Keeping the hue keeps the brand.</reasoning>
+    </example>
+    <example>
+      <input>Dark `--primary` is a light tint (shadcn's default dark theme inverts primary to near-white), and `--primary-foreground` is mid-grey. Measured 3.8:1.</input>
+      <output>Darken `--primary-foreground` toward the near-black background token, and leave `--primary` as it is.</output>
+      <reasoning>The inverted dark theme puts a light button on a dark page. The foreground is the weak side, so changing it keeps the button's prominence on the page.</reasoning>
+    </example>
+    <example>
+      <input>Default state is 4.7:1, but hover uses `bg-primary/90` over the dark page and drops to 4.2:1.</input>
+      <output>Adjust the token so hover also reaches at least 4.5:1, or change the hover class to a solid shade. Report which one was done.</output>
+      <reasoning>The criteria cover every interactive state. Passing only the resting state does not fix the bug.</reasoning>
+    </example>
+  </examples>
+
+  <verification>
+    - Build the site with the build script found in `site/package.json` (for example `cd site && npm run build`), and confirm it exits 0.
+    - Run the site's typecheck script if one exists (for example `npx astro check` in `site/`), and confirm it reports zero errors.
+    - With Playwright (on PATH), load the built page with `colorScheme: 'dark'` (and the `.dark` class if the theme is class-based). Read `getComputedStyle` `color` and `background-color` for a default Button at rest, on hover and on focus, compute the WCAG ratio, and print it.
+    - Run the same computed-style read in light mode, and diff it against the values captured before the edit.
+    - Screenshot the button in dark and light mode at 375px and 1280px, and inspect all four images.
+    - `git diff --stat` lists only `site/` files and `CHANGELOG.md`.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: research, capture the light-mode baseline, edit the tokens, measure, update CHANGELOG.md.</strategy>
+  <constraints>
+    - Capture the light-mode computed colours before editing, because acceptance compares against them.
+    - Measure the ratio from computed colours. Do not judge it by eye or from a screenshot.
+    - Do not touch `mcp/`, `skills/` or the Worker's routing.
+    - Tests check correctness. Do not delete, skip or loosen existing assertions. If a test is wrong, report it.
+    - Add one line under the unreleased section of `CHANGELOG.md`.
+  </constraints>
+  <out-of-scope>
+    - Redesigning other button variants, or changing light-mode colours.
+    - Adding a theme toggle or new dependencies.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If the brand hue cannot reach 4.5:1 with any lightness in dark mode, or if `site/` has no dark mode defined, name that once. Report the closest ratio reached, and continue with the remaining checks. Do not invent a new palette or add a dark mode.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read every changed file (`global.css`, `button.tsx` if touched, `CHANGELOG.md`), and confirm there are no placeholder values or commented-out tokens.
+  - Re-run the site build, the site typecheck, `bash tests/smoke-test.sh`, and the Playwright contrast script.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails.
+  - Report the before and after ratios for rest, hover and focus, and list the other `--primary` consumers affected.
+  - Report status for each acceptance criterion: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

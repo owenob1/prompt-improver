@@ -1,0 +1,106 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill (`skills/prompt-improver/`), a TypeScript Cloudflare Worker serving the skill over MCP (`mcp/`), and an Astro + shadcn/ui info page (`site/`). The deterministic context lists no database, ORM, or dashboard.</project>
+  <scope>Unknown. The deterministic context names no "dashboard" or "dashboard query". The request may refer to code outside this repository.</scope>
+  <current-behavior>A dashboard query takes about 8 seconds (source: the request). It is not stated whether that is one run or typical, cold or warm, or measured in the database or end to end in the browser.</current-behavior>
+  <desired-behavior>The same dashboard returns the same data in well under 8 seconds.</desired-behavior>
+  <conventions>
+    - Full suite: `bash tests/smoke-test.sh`. MCP server: `cd mcp && npm ci && npm run typecheck && npm test` (source: CLAUDE.md).
+    - Bash 3.2 compatible, `printf '%s\n'` rather than `echo` for user text, POSIX grep classes (source: CLAUDE.md).
+  </conventions>
+</context>
+
+<done>The located dashboard query has a recorded before/after timing over at least 5 runs, with the median under 1 second, identical result rows, and every existing check for that code passing.</done>
+
+<assumptions>
+  <assumption status="confirmed">The query currently takes about 8 seconds (source: the request).</assumption>
+  <assumption status="ask" category="scope">Which dashboard and which query? Nothing in this repository is named a dashboard. Likely: a page or endpoint in another repository (give its path), or one of the bench/jev report scripts in this repository.</assumption>
+  <assumption status="ask" category="failure-handling">May the dashboard show cached data, and how old? Likely: no, it must stay live; or yes, up to 60 seconds old.</assumption>
+  <assumption status="default" category="ranges">Target median under 1 second over 5 warm runs, measured the same way as the baseline. Reason: "speed it up" gives no number, and 8x is an observable bar. A reviewer can change it.</assumption>
+  <assumption status="default" category="output-format">The result set stays identical: same rows, same order, same columns. Reason: a faster query that returns different data is a regression.</assumption>
+  <assumption status="default" category="atomicity">Adding indexes is allowed through the project's existing migration mechanism. Dropping columns or tables, or rewriting data, is not. Reason: an index is additive and reversible.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase, in tiers, stopping once the query is found:
+  - Read the agent instruction files (CLAUDE.md, AGENTS.md, and any nested ones) in the repository that holds the dashboard.
+  - Run one batch of targeted searches for "dashboard" and the query's data source (SQL strings, ORM calls, fetch/API calls behind the dashboard).
+  Look up, from the official docs of the datastore found:
+  - How to get a query plan with real timings (for example EXPLAIN ANALYZE for PostgreSQL), and the datastore version in use.
+  Record the query's location, the datastore with its version, and the docs URL before task 1 starts.
+</research>
+
+<task id="1" name="baseline-and-root-cause">
+  <description>Locate the query, measure where the 8 seconds go, and name the cause before changing anything.</description>
+  <requirements>
+    - Time the query 5 times. Record the median, and say whether it was measured in the database, at the server handler, or end to end.
+    - Split the time: database execution, number of queries per dashboard load (N+1), rows transferred, and server/client processing.
+    - Capture the query plan with real timings, and save the exact query text and its result row count.
+  </requirements>
+  <examples>
+    <example>
+      <input>The plan shows a sequential scan over 4M rows filtered on `created_at` and `account_id`.</input>
+      <output>Cause: a missing composite index. Fix: an index on (account_id, created_at) added through a migration.</output>
+      <reasoning>Most of the time is in one scan, and the filter columns are fixed. An index removes the scan without changing the result.</reasoning>
+    </example>
+    <example>
+      <input>Each query is fast at 40 ms, but one dashboard load issues 200 of them, one per widget row.</input>
+      <output>Cause: N+1. Fix: a single batched query or join. Not an index.</output>
+      <reasoning>No single query is slow, so indexing changes nothing. The cost is the round trips.</reasoning>
+    </example>
+    <example>
+      <input>The database takes 300 ms, but the endpoint takes 8 s, mostly in serialising 50k rows the UI then paginates.</input>
+      <output>Cause: over-fetching. Fix: paginate or aggregate in the query.</output>
+      <reasoning>The time is outside the database, so changing the database would be the wrong layer. The fix must keep what the UI displays identical.</reasoning>
+    </example>
+  </examples>
+  <verification>
+    - The report contains the query location (file:line), 5 baseline timings with the median, the query plan, and the row count.
+  </verification>
+</task>
+
+<task id="2" name="fix-root-cause" depends-on="1">
+  <description>Apply the smallest change that removes the measured cause.</description>
+  <acceptance_criteria>
+    - WHEN the dashboard query runs 5 times warm, the system SHALL return a median under 1 second, measured the same way as the baseline.
+    - WHEN the optimised query runs against the same data, the system SHALL return the same row count and the same rows in the same order as the saved baseline.
+    - IF an index is added, THEN the migration SHALL include a working down/rollback step.
+  </acceptance_criteria>
+  <verification>
+    - Re-run the baseline timing method 5 times and compare the medians.
+    - Diff the baseline result set against the new one. Expect no difference.
+    - Run the existing test command of the repository that holds the dashboard. If it is this repository, run `bash tests/smoke-test.sh` and `cd mcp && npm ci && npm run typecheck && npm test`.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential. Measure, find the cause, fix, then re-measure the same way.</strategy>
+  <constraints>
+    - Fix the cause found in task 1. Do not add caching, raise timeouts, or reduce the data shown to hit the number.
+    - Measure before and after with the same method and data. A cold-to-warm comparison is not a speedup.
+    - Tests check correctness: implement the general logic, and do not delete, skip or loosen existing assertions to get a pass. If a test is wrong, report it instead.
+  </constraints>
+  <out-of-scope>
+    - Unrelated queries, dashboard UI redesign, and datastore upgrades.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user (for example, the dashboard cannot be located), or before deleting data, running a migration against a shared or production database, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If the 1-second target is not reachable without caching or a schema change beyond an index, name that once, report the best achieved median and what would close the gap, and continue with every part that is not blocked. Do not invent a workaround.
+  </escape>
+</execution>
+
+<check>
+  - Re-read every changed file and migration. Confirm there are no placeholders, commented-out logic, or debug timing code left behind.
+  - Re-run the 5-run timing and the result-set diff.
+  - Run the test commands from task 2.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails.
+  - Report status for each acceptance criterion: done / partial / skipped, with before and after medians.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed: (include where you searched for the dashboard)
+</check>

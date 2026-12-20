@@ -1,0 +1,119 @@
+<context>
+  <project>A pure-Bash Agent Skill (no build step, no package manager, no compiled code), plus `mcp/`, a TypeScript Cloudflare Worker that serves the skill's rules over MCP, and `site/`, the Astro + shadcn/ui info page that worker serves at `/`. It takes a vague coding request and rewrites it into a structured XML spec by shelling out to a *separate* coding CLI (`claude`, `grok`, `codex`, `gemini`, …) headlessly, then hands the result back to the host agent to execute.</project>
+  <scope>
+    - `skills/prompt-improver/scripts/lib/settings.sh` (the file to change)
+    - `skills/prompt-improver/scripts/smoke-test.sh` (likely affected; confirm before editing)
+  </scope>
+  <current-behavior>`skills/prompt-improver/scripts/lib/settings.sh`: loads prompt-improver settings with sensible defaults and overrides. `_builtin_normalize_model_id` is defined there; its current behaviour is what the tests pin down. The code under test lives in `skills/prompt-improver/scripts/lib/settings.sh`; that file stays unchanged. `_builtin_normalize_model_id` has no automated tests today; the new tests are its first coverage.</current-behavior>
+  <desired-behavior>When done: add tests for the bash fallback in _builtin_normalize_model_id. All new tests pass against the unchanged code of `_builtin_normalize_model_id`. Each new test fails if the behaviour of `_builtin_normalize_model_id` that it covers changes.</desired-behavior>
+  <conventions>
+    - Group `[1/8]` of the skill smoke test runs `bash -n` over every `scripts/**/*.sh`, so syntax errors are caught without a separate lint step. There is no typecheck, formatter, or linter.
+    - Every table lookup in `lib/settings.sh` has a hardcoded Bash fallback for when `jq` is absent.
+    - Smoke groups `[9]`–`[11]` cover these pairs.
+    - Use `grep … &lt;&lt;&lt;"$VAR"` (see `_pi_text_matches` / `_in`) and `printf '%s\n'` — `echo` eats a request that is literally `-n`.
+    - Bash 3.2 (macOS) is supported.
+    - Offline checks: `bash tests/smoke-test.sh`.
+  </conventions>
+  <user-request>
+    add tests for the bash fallback in _builtin_normalize_model_id
+  </user-request>
+</context>
+
+<done>When done: add tests for the bash fallback in _builtin_normalize_model_id.</done>
+
+<task id="1" name="add-builtin-normalize-model-id-tests">
+  <description>Add automated tests that pin down the current behaviour of `_builtin_normalize_model_id`, without changing the code of `_builtin_normalize_model_id`.</description>
+
+  <approach>
+    Commit before editing:
+    - Before writing tests, read `_builtin_normalize_model_id` end to end and list its observable behaviours: return values, output, exit codes, errors raised, and side effects on files or the environment.
+    - Read the existing tests nearest to `_builtin_normalize_model_id` and copy their framework, helpers, fixture setup, file naming and assertion style; use only tools those tests already use.
+    - List the branches of `_builtin_normalize_model_id` the request asks to cover and, for each, the smallest input or environment that makes it run; write one test per entry in that list.
+    - For each fallback or error path, choose how the test forces it: an argument, an environment variable, a stubbed dependency, a missing file, or a restricted `PATH`. Prefer the mechanism the existing tests already use. Criteria: the test controls the condition fully and leaves no state behind.
+    - Decide how each fallback test proves which path ran, not only that the result looks right: a distinct output, a log line, a stub that records its calls, or a value only that path produces.
+    - `_builtin_normalize_model_id` (settings.sh:183-233) is only reached as the last step of `normalize_model_id` (line 448), after the jq alias lookup at lines 438-446. A test calling `normalize_model_id` with jq installed would pass through the jq path and never run the `case`. The tests must call `_builtin_normalize_model_id` directly after sourcing settings.sh, so the `case` is the code that runs. Check whether smoke groups `[9]`–`[11]` already source settings.sh and which helper they use to compare expected and actual output; reuse it and add the new cases to the group that covers normalization, or as a new numbered group. Confirm in `skills/prompt-improver/scripts/smoke-test.sh` where the `[N/8]` count is printed before renumbering anything.
+    - Prefix handling (lines 175-181, 185): one test each for `model:` and `model=`, for mixed case (`MoDeL:opus`), and for a bare id with no prefix. Each asserts the exact output, e.g. `model:Opus-5.5` yields `claude-opus-5-5`. Add a case where the prefix is stripped but the remainder is not in the table, to show the prefix is removed before the `*)` fallthrough.
+    - Lowercasing (line 186) and the `*)` branch (line 231): the `case` matches the lowercased `$m`, but the fallthrough echoes `$raw`, which is the original case. Assert that `Opus-5.5` maps to `claude-opus-5-5`, and that an unknown id like `My-Custom-Model` is returned unchanged, with its case intact. Cover the empty string and a missing argument (`${1:-}`) and assert they print an empty line and exit 0. Use `printf '%s\n'` and `$(...)` comparisons, never `echo`, so an input such as `-n` is also checked as a literal passthrough.
+    - Branch coverage: write one assertion per `case` arm (lines 189-230), using a distinct alias per arm where one exists, and assert the canonical target, so a changed target breaks that arm's test. Include the arms that pin a surprising result: `mythos` returns `claude-mythos-5-1` (189), `fable` and `opus`/`sonnet`/`haiku` return themselves (194, 200, 203, 206), `claude-haiku-4-5-20251001` is its own arm (205), `codex` and `openai` both map to `gpt-6-sol` (207), `grok-code-fast-1` and the `composer*` aliases map to `grok-build-0.1` (221), and `gemini-pro` maps to `gemini-3.1-pro-preview` (228). Include the arm-order pair `gemini-3.5-flash` and `gemini-3.5-flash-lite`, and `gpt-5`/`gpt5` mapping to `gpt-5.5` (213).
+    - Settle one design decision before editing: whether to hold the alias-to-canonical pairs in a single table loop or as separate named assertions. Prefer a loop over `input|expected` pairs that prints the failing input in the failure message, kept Bash 3.2 compatible (no associative arrays, no `mapfile`). The failure message must name the input. Then confirm the jq-versus-fallback parity by running the same pairs through `normalize_model_id` only if the existing groups `[9]`–`[11]` already do so; otherwise leave parity out of scope.
+  </approach>
+
+  <requirements>
+    <group name="coverage">
+      - Each behaviour named in the request has at least one test whose name states which behaviour it covers.
+      - Each test asserts a specific value, output, error or exit code; a test that only checks that the code runs without crashing does not count.
+      - Tests cover both the primary path and the fallback path, so a regression that makes the fallback run every time is also caught.
+    </group>
+    <group name="isolation">
+      - Each new test passes when run alone and in any order with the others; it does not depend on state left by another test.
+      - Tests do not depend on the current time, random values, locale or machine-specific paths unless the test fixes them itself.
+    </group>
+    <group name="runner">
+      - `bash skills/prompt-improver/scripts/smoke-test.sh` runs the new tests without extra flags; if the runner lists test files explicitly, register the new file there.
+    </group>
+  </requirements>
+
+  <examples>
+    <example>
+      <input>a test that forces the fallback path of `_builtin_normalize_model_id` by removing the dependency it normally uses</input>
+      <output>the test asserts the fallback's result and that the fallback, not the primary path, produced it</output>
+      <reasoning>If the primary path gives the same answer, a test that checks only the result passes without ever reaching the fallback.</reasoning>
+    </example>
+    <example>
+      <input>a new test shows `_builtin_normalize_model_id` returning a result that looks wrong</input>
+      <output>the code of `_builtin_normalize_model_id` stays unchanged; the test is skipped or marked as an expected failure using the project's mechanism, or left out; the report gives the input, the actual result and why it looks wrong</output>
+      <reasoning>Fixing the code is out of scope, and asserting the wrong result as correct would lock the bug in.</reasoning>
+    </example>
+    <example>
+      <input>the behaviour a new test covers is deliberately broken inside `_builtin_normalize_model_id`</input>
+      <output>at least one new test fails, naming the broken behaviour</output>
+      <reasoning>A test that still passes when the code is broken gives no protection.</reasoning>
+    </example>
+  </examples>
+
+  <verification>
+    - `bash skills/prompt-improver/scripts/smoke-test.sh` exits 0 and its output lists the new tests as run and passed.
+    - Before starting, copy `skills/prompt-improver/scripts/lib/settings.sh` to a temporary file; at the end, `cmp <copy> skills/prompt-improver/scripts/lib/settings.sh` exits 0.
+    - For each new test, temporarily break the behaviour it covers in `_builtin_normalize_model_id` (for example invert a condition or change a returned value), run the new tests and confirm that one fails; then restore the file with `git checkout -- <file>` and confirm `git diff --quiet -- <file>` exits 0.
+    - Run the new tests three times in a row: every run passes with the same results.
+    - After the test run, `git status --porcelain` lists only the new or changed test files, fixtures and test helpers, with no production file and no leftover temporary files.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Single task; finish it completely before reporting.</strategy>
+  <constraints>
+    - Do not modify the code of `_builtin_normalize_model_id` or any other production code; only test files, fixtures and test helpers change.
+    - Do not weaken, skip or delete existing tests to make the new ones pass.
+  </constraints>
+  <out-of-scope>
+    - Investigating or fixing tests that already fail or are flaky.
+    - Refactoring `_builtin_normalize_model_id` to make it easier to test.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If a new test shows `_builtin_normalize_model_id` behaving in a way that looks wrong, stop before changing its code: report the input, the actual result and the result you expected, and ask whether to fix it.
+    If a path of `_builtin_normalize_model_id` cannot be reached from a test without editing production code (for example a hard-coded path or an unconditional external call), list it with the change that would make it reachable, and ask instead of making the change.
+    If a new test passes on some runs and fails on others, stop and report the failing output; do not add retries, sleeps or looser assertions to hide it.
+    If the request is ambiguous about which behaviours to cover, or contradicts what the code shows, stop and ask rather than guessing.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read each changed test file and confirm every behaviour of `_builtin_normalize_model_id` named in the request has a test that asserts a specific result; run `git status --porcelain` and confirm no production file is listed.
+  - Re-read `skills/prompt-improver/scripts/lib/settings.sh` and confirm `_builtin_normalize_model_id` is unchanged.
+  - Re-read every changed file and confirm each project rule listed under conventions still holds.
+  - Run `bash skills/prompt-improver/scripts/smoke-test.sh` and confirm it passes.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails. Fix those and re-run the commands above.
+  - Compare the result against every point in the user request; report done / partial / skipped for each requirement.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

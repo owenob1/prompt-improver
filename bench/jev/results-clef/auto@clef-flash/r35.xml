@@ -1,0 +1,94 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill under skills/prompt-improver/, plus mcp/ (a TypeScript Cloudflare Worker serving the skill's rules over MCP; stateless, calls no model) and site/ (an Astro + shadcn/ui page served by that Worker). CI runs on GitHub Actions; Workers Builds deploys the Worker.</project>
+  <scope>Production database credentials and every service that consumes them. The project context names no database, connection string, or secret store. The mcp/ Worker is documented as stateless. The rotation target may therefore live outside this repository.</scope>
+  <conventions>Test: `bash tests/smoke-test.sh`. MCP server: `cd mcp && npm ci && npm run typecheck && npm test`. User-facing changes go in CHANGELOG.md. Generators and fast-path code redact data that leaves the machine (`pi_jev_redact`). Treat credentials with at least that care.</conventions>
+  <current-behavior>Services authenticate to the production database with the current credential.</current-behavior>
+  <desired-behavior>Every consuming service authenticates with a newly issued credential. The old credential is revoked only after all consumers are confirmed on the new one.</desired-behavior>
+</context>
+
+<done>A written rotation plan names the database, every consumer, and the secret store for each consumer. It gives an overlap-then-revoke sequence with a verification and rollback step per consumer, and no file in the repository contains a credential value.</done>
+
+<assumptions>
+  <assumption status="confirmed">Output mode is plan: read, search, and propose; make no secret, config, or deploy changes (source: the request mode).</assumption>
+  <assumption status="ask" category="scope">Which production database is this, and where is it hosted? Likely: a database used by a service outside this repo, or a Cloudflare binding (D1/Hyperdrive) attached to the mcp/ Worker.</assumption>
+  <assumption status="ask" category="scope">Where do the services read the credential from, and is "all services" limited to this repo? Likely: Cloudflare Worker secrets plus GitHub Actions secrets, or an external secret manager shared by several repos.</assumption>
+  <assumption status="default" category="atomicity">Use dual-credential overlap: create the new credential, move consumers one by one, then revoke the old one. Reason: an in-place password change causes an outage for every consumer not yet updated.</assumption>
+  <assumption status="default" category="failure-handling">If any consumer fails on the new credential, roll that consumer back to the old one and keep the old credential active. Reason: revocation is the only irreversible step.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase, in tiers, and stop once the consumers are known:
+  - Tier 1: read CLAUDE.md, AGENTS.md, and README.md for any database, binding, or secret reference.
+  - Tier 2: run one batch of targeted searches. Check the Wrangler config in mcp/ (if present) for d1_databases, hyperdrive, or vars bindings. Check .github/workflows/*.yml for `secrets.` references. Run `git grep -nIiE 'DATABASE_URL|DB_(PASS|PASSWORD|USER)|POSTGRES|MYSQL|HYPERDRIVE|d1_databases'`.
+  Look up before task 2, from the named source:
+  - How to set a Worker secret non-interactively from stdin, and whether a secret update takes effect without a redeploy (source: Cloudflare Wrangler `secret put` docs).
+  - How to create a second user or credential for the identified database engine without dropping the first (source: that engine's or provider's official docs).
+  Record the source URLs and the date checked in the plan.
+</research>
+
+<task id="1" name="inventory-consumers">
+  <description>Identify the database, every consumer of its credential, and where each consumer stores it. This task is read-only.</description>
+  <requirements>
+    - Produce a table with columns: consumer, repo/path or external system, secret store, secret name (never the value), and how the consumer picks up a change (redeploy, restart, or live).
+    - Mark consumers outside this repository as "external: needs owner confirmation".
+    - If the repository holds no production database reference, state that explicitly with the search commands used.
+  </requirements>
+  <verification>
+    - Run the Tier 2 `git grep` command and confirm every match is listed in the table or explained as a non-consumer.
+    - Run `git status --porcelain` and confirm empty output.
+  </verification>
+</task>
+
+<task id="2" name="rotation-plan" depends-on="1">
+  <description>Write the step-by-step rotation plan for approval. Do not execute it.</description>
+  <requirements>
+    - Order: issue the new credential, update consumers one at a time, verify each, observe for a stated window, then revoke the old credential.
+    - Each consumer step names: the exact command to set the secret (value read from stdin or a secret manager, never typed into argv or a file), the redeploy or restart command, a health check with its expected result, and a rollback command.
+    - Gate revocation explicitly on every consumer's health check passing.
+    - List anything not verifiable from this repo under Unconfirmed.
+  </requirements>
+  <acceptance_criteria>
+    - The plan SHALL list a health check with an expected result for every consumer from task 1.
+    - The plan SHALL place the revocation step after all consumer verifications.
+    - IF a consumer's secret store is unknown, THEN the plan SHALL mark that step blocked instead of guessing a store.
+  </acceptance_criteria>
+  <verification>
+    - Count consumers in the task 1 table and in the plan, and confirm the counts match.
+    - Run `git status --porcelain` and confirm no tracked file changed.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential. Task 2 depends on the inventory.</strategy>
+  <risk_assessment>
+    Revoking the old credential is irreversible and wide in blast radius, so it always needs user confirmation. Setting new secrets and redeploying are reversible but outward-facing; they are not performed in plan mode.
+  </risk_assessment>
+  <constraints>
+    - NEVER write a credential value into a file, a commit, a command argument, a log, or the report. Leaked production credentials grant database access and persist in git history and shell history.
+    - Do not modify mcp/, site/, skills/, or CI workflows in this run. The output is a plan.
+    - Do not assume the mcp/ Worker holds database credentials. CLAUDE.md says it is stateless, so confirm any binding from its config before listing it.
+  </constraints>
+  <out-of-scope>
+    - Executing the rotation, changing database users, or deploying.
+    - Changing access policies, roles, or schema beyond issuing an equivalent credential.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before revoking credentials, setting secrets, deploying, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If no production database or consumer can be found from this repository, name that once, deliver the inventory showing where you looked, and write the plan as a template with each consumer step marked blocked. Do not invent a database, secret store, or service.
+  </escape>
+</execution>
+
+<check>
+  - Confirm no files were changed: `git status --porcelain` is empty.
+  - Search the plan and report text for credential-shaped values (connection strings with passwords, tokens), and confirm none appear.
+  - Report status for each requirement in tasks 1 and 2: done, partial, or skipped.
+  - Report:
+    Blocked on me: (database identity, secret stores, external consumers, revocation approval)
+    Changed: (expected: nothing)
+    Found:
+    Unconfirmed: (include where you looked)
+</check>

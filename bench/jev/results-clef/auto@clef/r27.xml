@@ -1,0 +1,106 @@
+<context>
+  <project>Pure-Bash Agent Skill (prompt-improver) that shells out headlessly to a separate coding CLI to generate XML specs, plus `mcp/` (TypeScript Cloudflare Worker) and `site/` (Astro). No build step for the skill; CI runs `bash tests/smoke-test.sh`.</project>
+  <scope>Read-only investigation of the generator backends: `skills/prompt-improver/scripts/backends/*.sh`, `skills/prompt-improver/scripts/lib/backend-common.sh`, the `backend_commands`, `backend_model_flags`, `backend_binaries` and `supported_backends` tables in `skills/prompt-improver/config/runtime-defaults.json`, their Bash fallbacks in `skills/prompt-improver/scripts/lib/settings.sh`, and the backend smoke groups `[19]`–`[24]` in `skills/prompt-improver/scripts/smoke-test.sh`.</scope>
+  <conventions>
+    - CLAUDE.md states: "Generators must stay read-only: every script disables tools or avoids auto-approval where the CLI allows it." The question is how far each backend actually meets that.
+    - Backends resolve two ways via `backend_invocation`: `scripts` (default) runs `scripts/backends/<name>.sh`; `commands` renders the `backend_commands` template; `auto` uses the template only when the user overrode it. A user-overridden template may drop whatever flags the script sets.
+    - `lib/backend-common.sh` owns the per-attempt timeout, the 120 KB argv cap with stdin/file fallbacks, closed stdin and exit-code mapping.
+    - Prompt-level guards also exist: `generation.forbid_agent_codebase_search` and the DATA ONLY wrapping in `assemble-generation-prompt.sh`. These are instructions to the model, not enforcement.
+  </conventions>
+</context>
+
+<done>A per-backend table answers, for every entry in `supported_backends`, whether the generator runs fully read-only, by which mechanism, with file:line citations, and the working tree is unchanged.</done>
+
+<assumptions>
+  <assumption status="default" category="terminology">"Fully read-only" means the CLI process cannot write files, edit the repo, or run shell commands, enforced by a CLI flag, sandbox or tool allowlist. Prompt text alone counts as "instructed only", not enforced. Reason: the distinction the question is really after is enforcement versus request.</assumption>
+  <assumption status="default" category="scope">Cover both invocation paths: the `scripts/backends/<name>.sh` path and the `backend_commands` template path, and say where they differ. Reason: a backend can be read-only under one path and not the other.</assumption>
+  <assumption status="default" category="output-format">Deliver the answer in the reply as a markdown table plus short notes; write no files. Reason: the request is a question, not a change.</assumption>
+  <assumption status="default" category="scope">Report gaps and suggested fixes, but do not implement them. Reason: the request asks "which" and "how", not to change anything.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase (tiered; stop once each backend is accounted for):
+  - Read CLAUDE.md and AGENTS.md (already summarised above), then list `skills/prompt-improver/scripts/backends/`.
+  - Read `lib/backend-common.sh` and every backend script in full; they are short.
+  - grep `config/runtime-defaults.json` for `backend_commands`, `backend_model_flags`, `supported_backends`, `backend_invocation`; grep `lib/settings.sh` for the matching Bash fallbacks.
+  - grep the smoke test for assertions on read-only flags (for example `--allowedTools`, `--disallowedTools`, `--sandbox`, `read-only`, `--approval`, `--yolo`, `permission`).
+  Look up, from the named source, for each vendor CLI the scripts invoke (`claude`, `codex`, `gemini`, `grok`, and any multi-provider CLI found in `backends/`):
+  - Which flag or setting makes a headless run unable to write files or run commands, and whether it is a hard sandbox or an approval mode (source: the CLI's official docs or `--help` text in its release notes). Record the doc URL and the date checked.
+</research>
+
+<task id="1" name="inventory-backends">
+  <description>List every supported backend and the exact argv each path builds for it.</description>
+  <requirements>
+    - For each name in `supported_backends`: the script file, the binary resolved (`backend_binaries`), the full argv the script passes, and the `backend_commands` template.
+    - Note any backend in `supported_backends` with no script, or a script with no table entry.
+  </requirements>
+  <verification>
+    - `ls skills/prompt-improver/scripts/backends/` and confirm every script appears in the inventory.
+    - `jq -r '.supported_backends[]' skills/prompt-improver/config/runtime-defaults.json` and confirm every name appears in the inventory.
+  </verification>
+</task>
+
+<task id="2" name="classify-enforcement" depends-on="1">
+  <description>Classify each backend's read-only status and cite the mechanism.</description>
+  <requirements>
+    - Classify each backend as one of: `enforced` (sandbox or tool denial the CLI guarantees), `approval-gated` (tools exist but headless mode cannot auto-approve them), `instructed-only` (prompt text only), or `unknown` (docs do not say).
+    - Cite file:line for each flag, and the vendor doc URL that says what the flag does.
+    - State separately whether the `commands` template carries the same restriction, and what happens when a user overrides `backend_commands`.
+    - Note which smoke group, if any, asserts the restriction; "none" is a valid answer.
+  </requirements>
+  <examples>
+    <example>
+      <input>A script passes a flag the vendor documents as a read-only sandbox, and the template passes it too.</input>
+      <output>enforced (script and template), with both file:line citations and the doc URL.</output>
+      <reasoning>The CLI itself blocks writes on both invocation paths, so the guarantee does not depend on the model obeying the prompt.</reasoning>
+    </example>
+    <example>
+      <input>A script omits any auto-approve flag, and the vendor documents that headless runs deny unapproved tool calls.</input>
+      <output>approval-gated, with the doc line that states the headless default.</output>
+      <reasoning>Nothing is explicitly disabled; safety rests on the absence of approval, which a config file or env var could change. That is weaker than enforced.</reasoning>
+    </example>
+    <example>
+      <input>A multi-provider CLI has no documented read-only flag and the script relies on the DATA ONLY prompt wrapper.</input>
+      <output>instructed-only, naming the prompt guard as the only control.</output>
+      <reasoning>Prompt text constrains behaviour but enforces nothing; a model that ignores it can write.</reasoning>
+    </example>
+  </examples>
+  <verification>
+    - For each `enforced` row, `grep -n '<flag>' skills/prompt-improver/scripts/backends/<name>.sh` returns the cited line.
+    - Every row has a classification, a file:line or "none", and a source URL or "no doc found".
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: task 1 then task 2. The vendor-doc lookups in research may run in parallel.</strategy>
+  <constraints>
+    - Do not edit any file, add flags, or run a real vendor CLI against the repo; this is a question, and a live generator run could itself write.
+    - Do not count `forbid_agent_codebase_search` or the DATA ONLY wrapper as enforcement.
+    - Report what the code does today, not what CLAUDE.md says it should do; where they disagree, flag it.
+  </constraints>
+  <out-of-scope>
+    - Fixing gaps, changing `runtime-defaults.json`, or adding smoke cases (list them as suggestions only).
+    - The Jev fast path and the MCP server, which call no generator CLI.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If a vendor's docs do not say whether a flag is a hard sandbox, classify the backend as `unknown`, say so once, and continue with the rest. Do not infer enforcement from the flag's name.
+  </escape>
+</execution>
+
+<check>
+  - Confirm no files were changed: `git status --porcelain` prints nothing.
+  - Re-open each cited file:line and confirm the flag is there.
+  - Confirm every `supported_backends` entry has a row, and both invocation paths are covered.
+  - Report status for each requirement: done / partial / skipped.
+  - No typecheck or test suite run: read-only investigation.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed: (include where you looked)
+</check>

@@ -1,0 +1,160 @@
+r01 auto@clef-2 rc=0 27455ms path=C tier=sonnet model=sonnet
+r21 auto@clef rc=0 35842ms path=C tier=opus model=opus
+r01 off rc=0 36328ms path=llm tier=opus model=opus
+r01 auto@clef-flash rc=0 39156ms path=C tier=opus model=opus
+r21 auto@clef-flash rc=0 38931ms path=C tier=opus model=opus
+r21 off rc=0 41284ms path=llm tier=opus model=opus
+r01 auto@clef rc=0 41957ms path=C tier=opus model=opus
+r21 auto@clef-2 rc=0 41726ms path=C tier=opus model=opus
+r02 auto@clef-2 rc=0 42818ms path=C tier=opus model=opus
+r02 off rc=0 34587ms path=llm tier=opus model=opus
+r02 auto@clef-flash rc=0 34651ms path=C tier=opus model=opus
+r02 auto@clef rc=0 37712ms path=C tier=opus model=opus
+r22 auto@clef-flash rc=0 43161ms path=C tier=opus model=opus
+r22 off rc=0 40929ms path=llm tier=opus model=opus
+r23 auto@clef-flash rc=0 2326ms path=A
+r22 auto@clef-2 rc=0 54279ms path=C tier=opus model=opus
+r22 auto@clef rc=0 61820ms path=C tier=opus model=opus
+r23 auto@clef-2 rc=0 2471ms path=A
+r03 off rc=0 34071ms path=llm tier=opus model=opus
+r03 auto@clef-2 rc=0 40139ms path=C tier=opus model=opus
+r03 auto@clef-flash rc=0 38027ms path=C tier=opus model=opus
+r24 auto@clef-flash rc=0 32580ms path=C tier=opus model=opus
+r04 auto@clef-flash rc=0 12279ms path=B tier=sonnet model=sonnet
+r23 off rc=0 42963ms path=llm tier=opus model=opus
+r03 auto@clef rc=0 46576ms path=C tier=opus model=opus
+r05 auto@clef-flash rc=0 2390ms path=A
+r06 auto@clef-flash rc=0 2245ms path=A
+r23 auto@clef rc=0 31756ms path=C tier=opus model=opus
+r24 auto@clef-2 rc=0 32964ms path=C tier=opus model=opus
+r04 auto@clef-2 rc=0 25778ms path=B tier=sonnet model=sonnet
+r04 off rc=0 33474ms path=llm tier=opus model=opus
+r05 auto@clef-2 rc=0 2252ms path=A
+r06 auto@clef-2 rc=0 1836ms path=A
+r25 auto@clef-flash rc=0 36060ms path=C tier=opus model=opus
+r24 off rc=0 35262ms path=llm tier=opus model=opus
+r07 auto@clef-flash rc=0 32065ms path=C tier=opus model=opus
+r04 auto@clef rc=0 35717ms path=C tier=opus model=opus
+r24 auto@clef rc=0 34122ms path=C tier=opus model=opus
+r05 off rc=0 26898ms path=llm tier=opus model=opus
+r05 auto@clef rc=0 3544ms path=A
+r06 auto@clef rc=0 3003ms path=A
+r25 auto@clef-2 rc=0 38990ms path=C tier=opus model=opus
+r07 auto@clef-2 rc=0 37957ms path=C tier=opus model=opus
+r08 auto@clef-2 rc=0 1779ms path=A
+r26 auto@clef-flash rc=0 35714ms path=C tier=opus model=opus
+r09 auto@clef-2 rc=0 9108ms path=B tier=sonnet model=sonnet
+r25 off rc=0 32147ms path=llm tier=opus model=opus
+r25 auto@clef rc=0 33930ms path=C tier=opus model=opus
+r08 auto@clef-flash rc=0 38624ms path=C tier=sonnet model=sonnet
+r06 off rc=0 36389ms path=llm tier=opus model=opus
+r09 auto@clef-flash rc=0 3464ms path=A
+r26 auto@clef-2 rc=0 35770ms path=C tier=opus model=opus
+r07 auto@clef rc=0 41410ms path=C tier=opus model=opus
+r27 auto@clef-flash rc=0 32128ms path=C tier=opus model=opus
+r08 auto@clef rc=0 13349ms path=B tier=sonnet model=sonnet
+r26 off rc=0 31566ms path=llm tier=opus model=opus
+r10 auto@clef-2 rc=0 36486ms path=C tier=opus model=opus
+r11 auto@clef-2 rc=0 2522ms path=A
+r07 off rc=0 33186ms path=llm tier=opus model=opus
+r09 auto@clef rc=0 11785ms path=B tier=sonnet model=sonnet
+r12 auto@clef-2 rc=0 14735ms path=B tier=sonnet model=sonnet
+r27 auto@clef-2 rc=0 38611ms path=C tier=opus model=opus
+r26 auto@clef rc=0 47538ms path=C tier=opus model=opus
+r10 auto@clef-flash rc=0 45689ms path=C tier=opus model=opus
+r28 auto@clef-flash rc=0 31388ms path=C tier=opus model=opus
+r27 off rc=0 29784ms path=llm tier=opus model=opus
+r11 auto@clef-flash rc=0 7742ms path=A
+r12 auto@clef-flash rc=0 12376ms path=B tier=sonnet model=sonnet
+r28 auto@clef-2 rc=0 27252ms path=C tier=opus model=opus
+r10 auto@clef rc=0 37538ms path=C tier=opus model=opus
+r11 auto@clef rc=0 3865ms path=A
+r13 auto@clef-2 rc=0 34367ms path=C tier=opus model=opus
+r29 auto@clef-flash rc=0 26913ms path=C tier=sonnet model=sonnet
+r28 off rc=0 28016ms path=llm tier=opus model=opus
+r27 auto@clef rc=0 37677ms path=C tier=opus model=opus
+r08 off rc=0 50153ms path=llm tier=opus model=opus
+r29 auto@clef-2 rc=0 29450ms path=C tier=opus model=opus
+r13 auto@clef-flash rc=0 35337ms path=C tier=opus model=opus
+r14 auto@clef-2 rc=0 33750ms path=C tier=opus model=opus
+r29 off rc=0 29401ms path=llm tier=opus model=opus
+r28 auto@clef rc=0 30145ms path=C tier=opus model=opus
+r30 auto@clef-flash rc=0 42057ms path=C tier=opus model=opus
+r15 auto@clef-2 rc=0 14058ms path=B tier=sonnet model=sonnet
+r12 auto@clef rc=0 50924ms path=C tier=opus model=opus
+r14 auto@clef-flash rc=0 28315ms path=C tier=opus model=opus
+r30 auto@clef-2 rc=0 37344ms path=C tier=opus model=opus
+r09 off rc=0 54484ms path=llm tier=opus model=opus
+r29 auto@clef rc=0 32779ms path=C tier=opus model=opus
+r15 auto@clef-flash rc=0 16499ms path=B tier=sonnet model=sonnet
+r30 off rc=0 40329ms path=llm tier=opus model=opus
+r13 auto@clef rc=0 31046ms path=C tier=opus model=opus
+r16 auto@clef-2 rc=0 43101ms path=C tier=opus model=opus
+r17 auto@clef-2 rc=0 2416ms path=A
+r18 auto@clef-2 rc=0 9087ms path=B tier=sonnet model=sonnet
+r31 auto@clef-flash rc=0 60834ms path=C tier=opus model=opus
+r19 auto@clef-2 rc=0 1919ms path=A
+r10 off rc=0 44109ms path=llm tier=opus model=opus
+r20 auto@clef-2 rc=0 2856ms path=A
+r16 auto@clef-flash rc=0 37015ms path=C tier=opus model=opus
+r30 auto@clef rc=0 43071ms path=C tier=opus model=opus
+r17 auto@clef-flash rc=0 2495ms path=A
+r18 auto@clef-flash rc=0 2219ms path=A
+r14 auto@clef rc=0 32782ms path=C tier=opus model=opus
+r19 auto@clef-flash rc=0 2390ms path=A
+r31 auto@clef-2 rc=0 57753ms path=C tier=opus model=opus
+r15 auto@clef rc=0 15088ms path=B tier=sonnet model=sonnet
+r11 off rc=0 27989ms path=llm tier=opus model=opus
+r32 auto@clef-flash rc=0 31445ms path=C tier=opus model=opus
+r31 off rc=0 65563ms path=llm tier=opus model=opus
+r20 auto@clef-flash rc=0 26803ms path=C tier=sonnet model=sonnet
+r32 auto@clef-2 rc=0 34615ms path=C tier=opus model=opus
+r33 auto@clef-flash rc=0 30780ms path=C tier=opus model=opus
+r12 off rc=0 36836ms path=llm tier=opus model=opus
+r31 auto@clef rc=0 60543ms path=C tier=opus model=opus
+r16 auto@clef rc=0 43612ms path=C tier=opus model=opus
+r32 off rc=0 33655ms path=llm tier=opus model=opus
+r17 auto@clef rc=0 3784ms path=A
+r18 auto@clef rc=0 10724ms path=B tier=sonnet model=sonnet
+r33 auto@clef-2 rc=0 34656ms path=C tier=opus model=opus
+r19 auto@clef rc=0 10409ms path=B tier=sonnet model=sonnet
+r13 off rc=0 29360ms path=llm tier=opus model=opus
+r20 auto@clef rc=0 4722ms path=A
+r32 auto@clef rc=0 34513ms path=C tier=opus model=opus
+r34 auto@clef-flash rc=0 40553ms path=C tier=opus model=opus
+r33 off rc=0 40707ms path=llm tier=opus model=opus
+r34 auto@clef-2 rc=0 34433ms path=C tier=opus model=opus
+r14 off rc=0 35514ms path=llm tier=opus model=opus
+r35 auto@clef-flash rc=0 35791ms path=C tier=opus model=opus
+r33 auto@clef rc=0 37449ms path=C tier=opus model=opus
+r34 off rc=0 32756ms path=llm tier=opus model=opus
+r35 auto@clef-2 rc=0 39505ms path=C tier=opus model=opus
+r15 off rc=0 40640ms path=llm tier=opus model=opus
+r35 off rc=0 29921ms path=llm tier=opus model=opus
+r36 auto@clef-flash rc=0 39266ms path=C tier=opus model=opus
+r34 auto@clef rc=0 39126ms path=C tier=opus model=opus
+r36 auto@clef-2 rc=0 46564ms path=C tier=opus model=opus
+r16 off rc=0 36229ms path=llm tier=opus model=opus
+r36 off rc=0 37045ms path=llm tier=opus model=opus
+r35 auto@clef rc=0 34458ms path=C tier=opus model=opus
+r17 off rc=0 14584ms path=llm tier=opus model=opus
+r37 auto@clef-flash rc=0 45098ms path=C tier=opus model=opus
+r37 auto@clef-2 rc=0 30876ms path=C tier=sonnet model=sonnet
+r37 off rc=0 34236ms path=llm tier=opus model=opus
+r18 off rc=0 33167ms path=llm tier=opus model=opus
+r36 auto@clef rc=0 45870ms path=C tier=opus model=opus
+r38 auto@clef-flash rc=0 43077ms path=C tier=opus model=opus
+r38 off rc=0 38635ms path=llm tier=opus model=opus
+r19 off rc=0 26857ms path=llm tier=opus model=opus
+r38 auto@clef-2 rc=0 53199ms path=C tier=opus model=opus
+r37 auto@clef rc=0 36138ms path=C tier=opus model=opus
+r39 auto@clef-flash rc=0 39342ms path=C tier=opus model=opus
+r20 off rc=0 23475ms path=llm tier=opus model=opus
+r39 off rc=0 45416ms path=llm tier=opus model=opus
+r38 auto@clef rc=0 44235ms path=C tier=opus model=opus
+r39 auto@clef-2 rc=0 58455ms path=C tier=opus model=opus
+r40 auto@clef-flash rc=0 46702ms path=llm tier=opus model=opus
+r40 off rc=0 41106ms path=llm tier=opus model=opus
+r40 auto@clef-2 rc=0 40944ms path=llm tier=opus model=opus
+r39 auto@clef rc=0 50348ms path=C tier=opus model=opus
+r40 auto@clef rc=0 35640ms path=llm tier=opus model=opus

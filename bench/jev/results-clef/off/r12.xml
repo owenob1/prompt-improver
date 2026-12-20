@@ -1,0 +1,104 @@
+<context>
+  <project>Pure-Bash Agent Skill, no build step. Bash 3.2 (macOS) and Linux are both supported, and CI runs on both. jq is optional: every table lookup has a hardcoded Bash fallback.</project>
+  <scope>skills/prompt-improver/scripts/lib/settings.sh (split), skills/prompt-improver/scripts/lib/routing.sh (new), the smoke tests that reference settings.sh by path, and CLAUDE.md where it names functions in lib/settings.sh.</scope>
+  <conventions>
+    - lib/settings.sh never assigns SCRIPT_DIR. It is sourced by scripts that own that variable, and it uses `_PI_*` names for its own paths. Smoke group [2/8] asserts this. The same rule applies to routing.sh.
+    - Paired tables: `model_aliases` and `_builtin_normalize_model_id`, `model_fallback_chains` and `get_model_fallback_chain`, `model_backend_patterns` and `infer_backend_for_model`, `default_models` and `_PI_BUILTIN_DEFAULT_MODELS_*`. Smoke groups [9]–[11] cover these pairs.
+    - In `load_settings`, boolean reads use explicit `if .key == null` checks, not jq `//`. Leave them as they are.
+    - Bash 3.2 rules: no `mapfile`, no `${var,,}`, and use `${arr[@]+"${arr[@]}"}` for arrays that may be empty.
+    - Use `grep … <<<"$VAR"` and `printf '%s\n'`. Never `echo "$VAR" | grep`.
+  </conventions>
+  <current-behavior>A single lib/settings.sh holds settings merge and load (four layers plus `PROMPT_IMPROVER_*` env overrides), model and backend resolution, host detection, and limit classification.</current-behavior>
+  <desired-behavior>settings.sh holds settings loading. routing.sh holds model and backend resolution and limit classification. Every caller and every function result is unchanged.</desired-behavior>
+</context>
+
+<done>lib/settings.sh and lib/routing.sh exist; every function defined before the split is still defined after sourcing settings.sh alone, with identical output on the recorded probe inputs, with and without jq on PATH; `bash tests/smoke-test.sh` exits 0.</done>
+
+<assumptions>
+  <assumption status="confirmed">Behaviour must not change. (source: the request)</assumption>
+  <assumption status="default" category="scope">routing.sh receives model alias normalization, fallback chains, backend inference, host/parent-process detection, `pi_is_safe_model_id`, and the limit classifiers (`is_account_limit_failure`, `is_model_retryable_failure`, `is_rate_limit_message_only`). settings.sh keeps `load_settings`, the merge layers, env overrides and table loading. Reason: CLAUDE.md describes the file as "settings + model/backend resolution + limit detection", and the last two are what routing decides.</assumption>
+  <assumption status="default" category="scope">Each function's jq path and its Bash fallback move together into the same file. Reason: CLAUDE.md requires them to be edited as a pair.</assumption>
+  <assumption status="default" category="docs">No CHANGELOG entry. Reason: this is an internal refactor with no user-facing change. Do update CLAUDE.md where it points to lib/settings.sh for functions that moved.</assumption>
+</assumptions>
+
+<task id="1" name="baseline-snapshot">
+  <description>Before editing anything, record the current behaviour so the split can be diffed against it.</description>
+  <requirements>
+    - Write a throwaway probe script outside the repo, for example under /tmp. It sources lib/settings.sh from a stand-in caller that sets SCRIPT_DIR, then prints:
+      - `declare -F | sort`
+      - the outputs of the normalize, fallback-chain, backend-inference and limit-classifier functions, run over a fixed set of model ids and limit messages
+      - the settings values produced by `load_settings`
+    - Run the probe twice, once with jq on PATH and once with a PATH that has no jq. Save both outputs.
+    - Record every file that sources settings.sh. Use `rg -n 'settings\.sh' skills tests mcp`.
+  </requirements>
+  <verification>
+    - Both baseline output files exist and are non-empty.
+    - `bash tests/smoke-test.sh` exits 0 on the untouched tree. If it fails here, report it as pre-existing.
+  </verification>
+</task>
+
+<task id="2" name="split-file" depends-on="1">
+  <description>Move the routing functions into lib/routing.sh. settings.sh sources routing.sh, so no caller has to change.</description>
+  <approach>
+    Commit before editing:
+    - settings.sh sources routing.sh, resolving the path through settings.sh's own `_PI_*` directory variable. Callers keep sourcing settings.sh only.
+    - Rejected alternative: editing every caller to source both files. That touches many scripts and risks missing one, which would break at runtime and not at `bash -n`.
+    - Move function bodies verbatim. Do not rename, reorder logic, or "tidy" anything, including the `if .key == null` checks.
+  </approach>
+  <acceptance_criteria>
+    - WHEN a script sources lib/settings.sh alone, the shell SHALL define the same set of function names as the baseline `declare -F` output.
+    - WHEN the probe runs with jq and without jq, its output SHALL be byte-identical to the matching baseline file.
+    - IF routing.sh or settings.sh assigns SCRIPT_DIR, THEN smoke group [2/8] SHALL fail. Both files keep that rule.
+  </acceptance_criteria>
+  <verification>
+    - `bash -n skills/prompt-improver/scripts/lib/settings.sh skills/prompt-improver/scripts/lib/routing.sh` exits 0
+    - `rg -n 'SCRIPT_DIR=' skills/prompt-improver/scripts/lib/` returns nothing
+    - Re-run the probe in both PATH modes. `diff` against each baseline shows no output.
+  </verification>
+</task>
+
+<task id="3" name="tests-and-docs" depends-on="2">
+  <description>Point path-based smoke checks and CLAUDE.md at the right file.</description>
+  <requirements>
+    - Where a smoke group reads lib/settings.sh as text (for example the [2/8] SCRIPT_DIR check, or the [9]–[11] pair checks), make it read the file that now holds the function. For the SCRIPT_DIR rule, make it read both files.
+    - Update the CLAUDE.md references that name lib/settings.sh for functions that moved.
+  </requirements>
+  <verification>
+    - `bash skills/prompt-improver/scripts/smoke-test.sh` exits 0
+    - `bash tests/smoke-test.sh` exits 0
+    - `rg -n 'lib/settings.sh' CLAUDE.md` shows only references that are still correct
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential. Task 1 must run before any edit.</strategy>
+  <constraints>
+    - Tests check correctness. A smoke check may change only the file path it reads. Do not delete, skip or loosen any assertion. If a test is wrong, report it instead of changing it.
+    - Do not use process substitution or other constructs that fail on Bash 3.2.
+    - Do not add an include guard or new globals unless settings.sh already has an equivalent.
+  </constraints>
+  <out-of-scope>
+    - Changes to runtime-defaults.json, generate-prompt.sh logic, backend scripts or mcp/
+    - Renaming functions or improving the logic while moving it
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository. The probe in /tmp is the exception.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If a function is shared so tightly that splitting it would change behaviour (for example, routing code reads a variable set mid-way through `load_settings`), keep it in settings.sh. Name it once in the report and continue with the rest. Do not invent a workaround.
+  </escape>
+</execution>
+
+<check>
+  - Re-read settings.sh, routing.sh and every changed test and doc file. Confirm there are no placeholders and no dropped functions.
+  - Run `bash tests/smoke-test.sh`, and re-run the probe diffs in both PATH modes.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails.
+  - Report the status of each acceptance criterion: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

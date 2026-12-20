@@ -1,0 +1,88 @@
+<context>
+  <project>Pure-Bash Agent Skill (no build step). Bash 3.2 (macOS) and Linux are both supported; CI runs both. `mcp/` is a TypeScript Cloudflare Worker generated from the skill.</project>
+  <scope>skills/prompt-improver/scripts/gather-context.sh, plus a new regression case in the skill smoke test (skills/prompt-improver/scripts/smoke-test.sh) and a CHANGELOG.md entry.</scope>
+  <conventions>
+    - gather-context.sh uses only fixed-path probes plus git metadata. It must not use recursive `find`, glob search or an index. Smoke group [14] fails if an explorer is added.
+    - Use `printf '%s\n'`, never `echo "$var"`. Use `grep … <<<"$VAR"` or `[[ "$VAR" == *needle* ]]`, never `echo "$VAR" | grep`. Do not pipe into an early-exiting `grep -q` under `set -o pipefail`, because SIGPIPE fails on Ubuntu CI.
+    - Use POSIX classes only (`[[:space:]]`, `grep -w`). Do not use `\s`, `\b` or BRE `\|`. Do not use `mapfile`, `${var,,}`, or `${arr[@]}` on a possibly-empty array under `set -u`.
+    - `mcp/scripts/pack.mjs` reads the probe list from gather-context.sh. The probe list's shape must stay parseable.
+  </conventions>
+  <current-behavior>Running gather-context.sh in a directory that is not inside a git work tree fails. The exact symptom is not yet recorded (non-zero exit, `fatal: not a git repository` on stderr, or a `set -e` abort partway through the block).</current-behavior>
+  <desired-behavior>Outside a git repo, the script exits 0 and prints every section it can still fill. The git-dependent sections say plainly that there is no git repository.</desired-behavior>
+</context>
+
+<done>In a fresh non-git temp directory, `bash gather-context.sh .` exits 0 with no git errors on stderr and prints a complete context block. Both smoke suites and the mcp tests pass.</done>
+
+<assumptions>
+  <assumption status="confirmed">The trigger is a directory with no git repo (source: the request).</assumption>
+  <assumption status="default" category="output-format">Each git-dependent section keeps its header and prints `(not a git repository)` in place of its content. Reason: downstream prompts and pack.mjs then see a stable section layout.</assumption>
+  <assumption status="default" category="failure-handling">The script handles `git` missing from PATH the same way, printing `(git not available)`. Reason: it is the same failure class and costs one `command -v git` check.</assumption>
+  <assumption status="default" category="scope">Non-git sections (STRUCTURE, AGENT INSTRUCTIONS, TOOLS ON PATH, commands) keep their current output unchanged. Reason: the request asks for degradation, not a redesign.</assumption>
+</assumptions>
+
+<task id="1" name="reproduce-and-fix">
+  <description>Reproduce the failure, then guard every git call in gather-context.sh behind a single repo check.</description>
+  <approach>
+    Commit before editing:
+    - Detect the repo once near the top with `git rev-parse --is-inside-work-tree >/dev/null 2>&1` (after `command -v git`) and store the result in a variable. Each git-dependent section branches on that variable.
+    - Rejected alternative: appending `|| true` / `2>/dev/null` to each git call. That hides real errors inside repos and leaves empty sections with no explanation.
+  </approach>
+  <acceptance_criteria>
+    - WHEN gather-context.sh runs in a directory outside any git work tree, the script SHALL exit 0.
+    - WHEN gather-context.sh runs outside a git work tree, the script SHALL print `(not a git repository)` under RECENT CHANGES and SHALL print no `fatal:` line on stderr.
+    - IF `git` is not on PATH, THEN the script SHALL exit 0 and print `(git not available)` under the git-dependent sections.
+    - WHEN gather-context.sh runs inside this repository, the script SHALL print the same section headers as before the change.
+  </acceptance_criteria>
+  <verification>
+    - Before editing, run `d=$(mktemp -d); (cd "$d" && GIT_CEILING_DIRECTORIES="$d" bash /home/user/prompt-improver/skills/prompt-improver/scripts/gather-context.sh . ; echo "exit=$?")`. Record the failing output verbatim in the report.
+    - After editing, run the same command and confirm `exit=0`, the `(not a git repository)` line, and no `fatal:` on stderr.
+    - Run `cd skills/prompt-improver && bash scripts/gather-context.sh . | grep -c '^--- '`. Confirm the count matches the count from before the change.
+    - Run `bash -n skills/prompt-improver/scripts/gather-context.sh`.
+  </verification>
+</task>
+
+<task id="2" name="regression-test-and-changelog" depends-on="1">
+  <description>Add a smoke-test case for the non-git path, following the existing groups' style, and note the fix in CHANGELOG.md.</description>
+  <requirements>
+    - The new case runs gather-context.sh in a `mktemp -d` directory with `GIT_CEILING_DIRECTORIES` set, and asserts exit 0 and the `(not a git repository)` marker using `[[ … == *…* ]]`.
+    - The case also runs under a PATH with no `git`, matching how groups [19]–[24] build stub-first PATHs.
+  </requirements>
+  <verification>
+    - Run `bash skills/prompt-improver/scripts/smoke-test.sh` and confirm it exits 0 with the new case reported.
+    - Revert the fix temporarily and confirm the new case fails, then restore the fix.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: reproduce, fix, then test.</strategy>
+  <constraints>
+    - Do not add `find`, globbing or any directory walk to replace git metadata. Smoke group [14] guards this rule.
+    - Keep section headers and the probe list format unchanged so `mcp/scripts/pack.mjs` and its tests still parse them.
+    - Tests check correctness: implement the general logic, and do not delete, skip or loosen existing assertions. If a test is wrong, report it.
+  </constraints>
+  <out-of-scope>
+    - Changes to generate-prompt.sh, backends, or settings resolution.
+    - New context sections or a rewrite of non-git probes.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository (temp dirs from mktemp are fine).
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If the reproduction shows the script does not fail outside git, report the observed output once and continue with only the regression test. Do not invent a failure to fix.
+  </escape>
+</execution>
+
+<check>
+  - Re-read gather-context.sh, the smoke test and CHANGELOG.md. Confirm there are no placeholders and no Bash-4-only syntax.
+  - Run `bash tests/smoke-test.sh` (the full CI suite).
+  - Run `cd mcp && npm ci && npm run typecheck && npm test`.
+  - Review the diff for merge-blocking problems only: file, line, why it is wrong, how to show it fails.
+  - Report status for each acceptance criterion: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

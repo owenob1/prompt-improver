@@ -1,0 +1,17 @@
+fast-path: jev L1 1458ms, prior cache, L1b 736ms — triage=rough cell=bugfix.script fit=? target=skills/prompt-improver/scripts/generate-prompt.sh multi=0.0232 clarity=1.6281 risk=1.4375 complexity=1.1919
+fast-path: tier C: high risk (1.4375); LLM (high tier) with Jev grounding (1733ms)
+Gathered deterministic project context (4478 bytes).
+Using backend: claude via host CLI (claude) (model: opus)
+Trying backend: claude (model: opus)
+PASS: task blocks found (3)
+PASS: all tasks have verification (3/3)
+PASS: check block present
+PASS: typecheck/static-analysis command found
+PASS: escape clause present
+PASS: done line present
+PASS: stops block present
+PASS: assumptions block present
+PASS: check block re-reads changed files
+WARN: prompt exceeds 120 lines (128) without phasing
+
+VALIDATION: PASS (1 warning(s))

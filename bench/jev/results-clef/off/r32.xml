@@ -1,0 +1,108 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill under skills/prompt-improver/ (no build step), plus mcp/ (TypeScript Cloudflare Worker serving the skill's rules over MCP) and site/ (Astro + shadcn/ui info page served at /). CI runs on GitHub Actions on Linux and macOS.</project>
+  <scope>Undetermined. The request names no target. Candidates from CLAUDE.md: the orchestrator and backends (skills/prompt-improver/scripts/), the generator's prompt content (SKILL.md and references/), the MCP server (mcp/), the info page (site/), and the experimental Jev fast path (scripts/fast-path.sh, compile/).</scope>
+  <conventions>
+    - Full suite: `bash tests/smoke-test.sh`. Skill-only: `bash skills/prompt-improver/scripts/smoke-test.sh`. MCP: `cd mcp && npm ci && npm run typecheck && npm test`.
+    - generate-prompt.sh exit codes 0–4 are load-bearing; SKILL.md and callers branch on them.
+    - Bash 3.2 compatible, POSIX grep classes, no `echo "$user_text"`, jq optional with Bash fallbacks kept in step with config/runtime-defaults.json.
+    - mcp/src/validate.ts and mcp/src/assemble.ts are line-for-line ports of validate-prompt.sh and assemble-generation-prompt.sh; change both sides together.
+    - SKILL.md and references/ are the product; edits follow references/prompting-principles.md.
+    - User-facing changes update CHANGELOG.md.
+  </conventions>
+  <current-behavior>The request is "make it better", with no prior conversation naming what "it" is or what "better" means.</current-behavior>
+</context>
+
+<done>The user has answered which area to improve and by what measure, and has a ranked list of at most 8 concrete improvements for that area, each citing file:line and a verification command, with no repository files changed.</done>
+
+<assumptions>
+  <assumption status="ask" category="scope">Which part should improve? Likely: the generated specs (SKILL.md and references/), or the scripts' robustness (generate-prompt.sh, backends, lib/settings.sh); less likely mcp/, site/, or the Jev fast path.</assumption>
+  <assumption status="ask" category="terminology">What does "better" mean here? Likely: higher-quality generated specs (fewer validator warnings, better bench scores), or fewer failures across CLIs and platforms; alternatively speed, or clearer docs.</assumption>
+  <assumption status="default" category="output-format">Output is a read-only plan: a ranked findings list, not code changes. Reason: the session runs in plan mode and the target is unknown.</assumption>
+  <assumption status="default" category="scope">If the user does not answer, audit the generation path (generate-prompt.sh → assemble-generation-prompt.sh → validate-prompt.sh) and the prompt content it serves. Reason: that path is the product named in CLAUDE.md.</assumption>
+  <assumption status="confirmed">Exit codes, Bash 3.2 support, the jq/fallback pairing and the mcp port parity are fixed constraints (source: CLAUDE.md).</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase, in tiers, after the user answers:
+  - Tier 1: CLAUDE.md, AGENTS.md, CONTRIBUTING.md, CHANGELOG.md (latest entries), and README.md for stated goals and known gaps.
+  - Tier 2: one batch of targeted reads in the chosen area only, plus `git log --oneline -20` and any TODO/FIXME via `rg -n "TODO|FIXME" <area>`. Stop once the target files are known.
+  - If "better" means spec quality, read bench/ (bench/run.sh, bench/report.sh, bench/corpus.jsonl) to find an existing measure before proposing a new one.
+</research>
+
+<task id="1" name="clarify-target">
+  <description>Ask the two open questions in one message and wait for the answers before auditing.</description>
+  <requirements>
+    - One message, two numbered questions, each with the likely answers from the assumptions block as options.
+    - Offer the stated default so the user can reply "default".
+  </requirements>
+  <verification>
+    - Confirm the message contains exactly two questions and the default option.
+    - Run `git status --porcelain` and confirm empty output.
+  </verification>
+</task>
+
+<task id="2" name="audit-and-rank" depends-on="1">
+  <description>Audit the chosen area against the chosen measure and produce a ranked improvement plan.</description>
+  <requirements>
+    - Establish a baseline first: run `bash tests/smoke-test.sh` (and the mcp commands if mcp/ is in scope) and record pass/fail with failing group names.
+    - For spec quality: run `bash skills/prompt-improver/scripts/assemble-generation-prompt.sh "make it better"` and validate the fixtures with `validate-prompt.sh`; note warnings the references could prevent.
+    - List at most 8 improvements, ranked by impact over effort. Each item: file:line, the problem, the proposed change, which paired files must change with it (runtime-defaults.json + Bash fallback, validate-prompt.sh + mcp/src/validate.ts), and the command that would prove it.
+    - Mark each item low / medium / high risk; high is anything touching exit codes or the HOST_BOUNCE contract.
+  </requirements>
+  <examples>
+    <example>
+      <input>Finding: a backend script pipes stderr into `grep -q` under pipefail.</input>
+      <output>Include, high rank: CI-flaky on Ubuntu (SIGPIPE). Fix with `[[ "$VAR" == *needle* ]]`; prove with `bash skills/prompt-improver/scripts/smoke-test.sh`.</output>
+      <reasoning>A concrete, documented failure mode from CLAUDE.md with a runnable proof.</reasoning>
+    </example>
+    <example>
+      <input>Finding: "the references could be more concise".</input>
+      <output>Exclude unless tied to a measure: e.g. a bench score or a specific validator warning it removes.</output>
+      <reasoning>No oracle; it restates "make it better" instead of resolving it.</reasoning>
+    </example>
+    <example>
+      <input>Finding: a new model alias is missing from `_builtin_normalize_model_id` but present in runtime-defaults.json.</input>
+      <output>Include: breaks no-jq installs. Change the case statement; prove with smoke groups [9]–[11].</output>
+      <reasoning>A pairing drift the conventions name explicitly; correct regardless of which "better" the user meant.</reasoning>
+    </example>
+  </examples>
+  <verification>
+    - Run `bash tests/smoke-test.sh` and record the exit code in the report.
+    - If mcp/ is in scope, run `cd mcp && npm ci && npm run typecheck && npm test` and record the result.
+    - Run `git status --porcelain` and confirm no tracked files changed.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: task 2 starts only after task 1 is answered or the user accepts the default.</strategy>
+  <constraints>
+    - Plan mode: read, run checks, propose. Do not edit files.
+    - Do not propose changes that alter generate-prompt.sh exit-code meanings or the HOST_BOUNCE stdout prefix; callers branch on them.
+    - Do not propose a recursive search or index in gather-context.sh; smoke group [14] forbids it.
+    - Do not propose turning fast_path.mode on by default; it ships off because data leaves the machine.
+    - If a baseline test fails, report it as a finding. Do not loosen or skip assertions to get a green baseline.
+  </constraints>
+  <out-of-scope>
+    - Implementing any improvement.
+    - Rewriting the architecture or adding a new backend unless the user names it.
+  </out-of-scope>
+  <stops>
+    - Stop after task 1 to wait for the user's answers; that is the one expected pause.
+    - Otherwise keep going. Put status in the same message as the next action.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If the answers conflict with a CLAUDE.md constraint (for example "make it faster" by dropping the jq fallbacks), name the conflict once and rank the improvements that do not need it.
+  </escape>
+</execution>
+
+<check>
+  - Confirm no files were changed: `git status --porcelain` is empty.
+  - Confirm every listed improvement has file:line, a paired-file note where one applies, and a runnable proof command.
+  - Report status for each requirement: done / partial / skipped.
+  - Report:
+    Blocked on me: the answers to the two questions, if still open
+    Changed: none
+    Found: baseline test results and the ranked list
+    Unconfirmed: anything inferred without reading the file, with where you looked
+</check>

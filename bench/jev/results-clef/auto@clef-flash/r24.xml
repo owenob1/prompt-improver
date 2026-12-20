@@ -1,0 +1,104 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill under `skills/prompt-improver/`, plus `mcp/` (TypeScript Cloudflare Worker serving the skill over MCP) and `site/` (Astro + shadcn/ui info page served by that Worker at `/`).</project>
+  <scope>Unknown. The project context names no dashboard, database or query layer. The executor must first locate the "dashboard query" before changing anything.</scope>
+  <conventions>
+    - Full suite: `bash tests/smoke-test.sh` (what CI runs). MCP server: `cd mcp && npm ci && npm run typecheck && npm test`.
+    - Bash code supports Bash 3.2 and BSD grep: no `mapfile`, no `${var,,}`, POSIX classes only, `printf '%s\n'` rather than `echo "$user_text"`.
+    - `mcp/src/validate.ts` and `mcp/src/assemble.ts` are line-for-line ports of the Bash scripts, so change both sides together.
+    - Update `CHANGELOG.md` for user-facing changes.
+  </conventions>
+  <current-behavior>The dashboard query takes 8 seconds (source: the request). Which command, input and machine produced that number is not stated.</current-behavior>
+  <desired-behavior>The same query returns identical results in measurably less wall-clock time.</desired-behavior>
+</context>
+
+<done>The dashboard query returns byte-identical results to the unchanged version, its median of 3 runs on the same input and machine is lower than the 8-second baseline, the before and after numbers are reported with the exact command, and `bash tests/smoke-test.sh` exits 0.</done>
+
+<assumptions>
+  <assumption status="confirmed">The query currently takes 8 seconds. (source: the request)</assumption>
+  <assumption status="ask" category="scope">Which dashboard query is this? Nothing in this repository's context mentions a dashboard or database. Likely answers: a query in another repository or service, or a `bench/` report script (`bench/report.sh`, `bench/jev/report.sh`) that you call a dashboard.</assumption>
+  <assumption status="ask" category="failure handling">What data and command should the benchmark use, and is the 8 seconds from production data? Likely answers: a local fixture or `bench/corpus.jsonl`, or a production snapshot that you would have to provide.</assumption>
+  <assumption status="default" category="ranges">Target: no number was given, so success means a measured reduction against the unchanged median. Reason: inventing a target such as under 1 second could push changes that alter behaviour.</assumption>
+  <assumption status="default" category="ordering">Result rows, their order, the output format, exit codes and error messages all stay identical. Reason: callers of a dashboard query depend on its shape.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase, cheapest first:
+  - Read `CLAUDE.md` and `AGENTS.md`, plus any nested agent instruction files under the directory that holds the query.
+  - Run one batch of targeted searches (`rg -n -i 'dashboard'`, `rg -n -i 'select |query'` over `bench/`, `mcp/src/`, `site/`, `skills/prompt-improver/scripts/`). Stop once the query's file and its caller are known.
+  - If nothing matches, stop: the query is outside this repository (see `<escape>`).
+</research>
+
+<task id="1" name="locate-and-baseline">
+  <description>Find the dashboard query, fix one benchmark command and input, and record reference behaviour from the unchanged code.</description>
+  <requirements>
+    - Name the file, function and line of the query, and the command that runs it.
+    - Capture stdout, stderr, exit code and written files from the unchanged version into `before/`. Do this for the benchmark input and for empty, single-item and invalid input. A `git worktree` of `HEAD` is one way to keep the unchanged version runnable.
+    - Run the benchmark at least 3 times and record the median wall-clock time together with the exact command.
+    - Profile the run and list the steps that account for most of the cost, each with its measured share. If the query is SQL, capture the query plan (`EXPLAIN ANALYZE` or the engine's equivalent).
+  </requirements>
+  <verification>
+    - `ls before/` lists a capture for each of the 4 inputs.
+    - The report shows the benchmark command, 3 timings and their median.
+  </verification>
+</task>
+
+<task id="2" name="optimise" depends-on="1">
+  <description>Reduce the run time by changing only the measured hot spots, one revertible step at a time.</description>
+  <acceptance_criteria>
+    - WHEN the changed query runs on the benchmark input, the query SHALL produce stdout, stderr, exit code and files identical to `before/`, so `diff -r before/ after/` prints nothing.
+    - WHEN the benchmark command runs 3 times on each version, the changed version SHALL have the lower median wall-clock time.
+    - IF the input is empty, a single item or invalid, THEN the query SHALL return the same output and exit code as the unchanged version.
+  </acceptance_criteria>
+  <approach>
+    Commit before editing:
+    - Change the largest measured contributor first, then re-run the benchmark and `diff -r` after each change. Keep each change a separate commit.
+    - Do not change everything at once. A single combined change hides which edit broke behaviour or saved the time.
+  </approach>
+  <verification>
+    - `diff -r before/ after/` prints nothing.
+    - If the query is SQL: export the old and new result sets and `diff` them in order (when the query has `ORDER BY`); the diff prints nothing, and the new plan shows the intended change.
+    - Benchmark median: before vs after, same command, input and machine.
+    - `bash tests/smoke-test.sh` exits 0.
+    - If `mcp/` changed: `cd mcp && npm run typecheck && npm test` exits 0.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: task 2 needs the baseline and the profile from task 1.</strategy>
+  <constraints>
+    - Leave the interface unchanged: CLI flags, function signature, return values and environment variables read.
+    - Do not remove edge-case handling, error checks or input validation to gain speed.
+    - Add no new runtime dependency (tool, library or service) that the project does not already use.
+    - If the query is Bash, keep it Bash 3.2 and BSD-grep compatible. Under `set -o pipefail`, do not pipe large strings into `grep -q`.
+    - Tests check correctness. Implement the general logic, and do not delete, skip or loosen existing assertions to get a pass. If a test is wrong, report it instead of changing it.
+  </constraints>
+  <out-of-scope>
+    - Renaming, reformatting or restructuring code that the profile does not show as a cost.
+    - Caching layers or infrastructure changes, unless the profile shows they are the only route and you have approved them.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    - If the query is not in this repository, or the benchmark needs production data or credentials you do not have, say so once and stop. Do not optimise without a measurement.
+    - If the only changes that beat the baseline would alter output, ordering, errors or the interface, present them with their measured gains instead of applying them.
+    - If run-to-run variation is larger than the gain, report the gain as not measurable.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read every changed file and confirm there are no placeholders or disabled checks.
+  - Run `bash tests/smoke-test.sh`. If `mcp/` changed, also run `cd mcp && npm run typecheck && npm test`.
+  - Re-run `diff -r before/ after/` and the 3-run benchmark on both versions.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, and how to show it fails.
+  - Add a `CHANGELOG.md` entry with the before and after medians and the input they were measured on.
+  - Report status for each requirement: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed: (include where you looked for the query)
+</check>

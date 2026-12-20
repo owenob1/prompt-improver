@@ -1,0 +1,4 @@
+HOST_BOUNCE:RATE_LIMITED
+tried: claude/opus 
+failure_kind: rate_limit
+raw_request: Update the CONTRIBUTING guide to explain how to run the smoke tests on macOS

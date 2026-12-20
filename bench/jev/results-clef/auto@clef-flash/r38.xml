@@ -1,0 +1,117 @@
+<context>
+  <project>Pure-Bash Agent Skill (Bash 3.2 compatible, jq optional), plus a TypeScript MCP Worker in `mcp/` that this task does not touch.</project>
+  <scope>
+    How user request text flows through `skills/prompt-improver/scripts/generate-prompt.sh`: argument parsing (`--raw-input`, `--raw-input-file <path|->`, `--conversation-summary`), per-prompt `model:<id>` parsing, `lib/settings.sh`, `assemble-generation-prompt.sh`, `fast-path.sh` / `compile/`, `lib/backend-common.sh`, `scripts/backends/*.sh`, and `backend_commands` template rendering when `backend_invocation` is `commands` or `auto`.
+  </scope>
+  <conventions>
+    - Use `printf '%s\n'`, never `echo "$user_text"`; use `grep … <<<"$VAR"`, never `echo "$VAR" | grep` (CLAUDE.md).
+    - Use POSIX classes only, no `mapfile`, no `${var,,}`, and `${arr[@]+"${arr[@]}"}` for arrays that may be empty under `set -u`.
+    - `lib/settings.sh` never assigns `SCRIPT_DIR`.
+    - Model ids pass through `pi_is_safe_model_id`, and templates get `{model}` via `printf %q`.
+    - The exit codes 0/1/2/3/4 are load-bearing. Do not change their meaning.
+  </conventions>
+  <current-behavior>Unverified. A request such as `$(rm -rf /)` may be expanded by `eval`, an unquoted expansion, a template render, or a `sed` replacement somewhere between argv and the generator CLI.</current-behavior>
+  <desired-behavior>Request text containing `$(…)`, backticks, `${…}`, `;`, `&amp;`, `|`, newlines, `\1`, `&amp;` in sed replacements, or a leading `-n` reaches the generator prompt byte-for-byte and is never run as code, on every backend path.</desired-behavior>
+</context>
+
+<done>A new smoke group feeds sentinel payloads through every input path and backend mode, no sentinel file is created, the payload appears verbatim in the prompt the stub CLI received, and `bash tests/smoke-test.sh` exits 0.</done>
+
+<assumptions>
+  <assumption status="confirmed">The script cannot stop the caller's own shell from expanding `--raw-input "$(…)"` before argv exists; `--raw-input-file -` with a quoted heredoc is the documented safe path (source: the script's usage text).</assumption>
+  <assumption status="default" category="scope">Fix every path inside the skill's scripts after argv is received, and add one sentence to the `--raw-input` help text pointing at `--raw-input-file -`. Reason: in-script handling is what the script controls.</assumption>
+  <assumption status="default" category="failure-handling">Dangerous-looking text is passed through unchanged, not rejected or rewritten. Reason: a request about shell code is a legitimate request, and the generator treats it as DATA ONLY.</assumption>
+  <assumption status="default" category="scope">User-overridden `backend_commands` templates are covered: the prompt reaches the template only as a quoted argument, a file path, or stdin, never as text that is re-parsed by the shell. Reason: `auto` mode uses user templates.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase (read CLAUDE.md first, then one batch of targeted searches):
+  - In `skills/prompt-improver/scripts/`, search for `eval`, `bash -c`, `sh -c`, `$(`-built command strings, unquoted `$raw`/`$RAW`/`$prompt` expansions, `sed` with a request-derived replacement, and `{prompt}`/`{prompt_file}` template rendering.
+  - Trace `RAW_INPUT` and the conversation summary from `generate-prompt.sh` into `assemble-generation-prompt.sh`, `fast-path.sh`, `lib/backend-common.sh` and each `backends/*.sh`.
+  - Read existing smoke groups `[19]`–`[24]` and `[26]` in `skills/prompt-improver/scripts/smoke-test.sh` to learn the `_stub` CLI, `STUB_MODE`, and `env -i` stub-first `PATH` setup.
+</research>
+
+<task id="1" name="audit-and-fix-request-handling">
+  <description>Find every place request text can be evaluated or reinterpreted, and make each one pass it as inert data.</description>
+  <approach>
+    Commit before editing:
+    - Keep request text in variables and files, and pass it as one quoted argument, via a temp file, or on stdin. Do not escape or sanitise the content.
+    - Rejected: a blocklist or regex that strips `$(`, backticks or `rm`. It changes the user's request, and it misses variants.
+    - Replace any `sed` substitution that inserts request text with a Bash parameter expansion or a file concatenation, so `&amp;` and `\1` stay literal.
+  </approach>
+  <requirements>
+    - No `eval`, `bash -c` or `sh -c` receives request-derived text, including through `backend_commands` templates.
+    - Per-prompt `model:<id>` extraction still works and still gates ids through `pi_is_safe_model_id`.
+    - The fast path (`fast_path.mode` ≠ off) treats request text the same way: as data in files or quoted arguments.
+    - Bash 3.2 and no-jq environments keep working.
+  </requirements>
+  <acceptance_criteria>
+    - WHEN the request is `$(touch "$SENTINEL")`, generate-prompt.sh SHALL leave `$SENTINEL` absent and the stub CLI's received prompt SHALL contain the literal string `$(touch "$SENTINEL")`.
+    - WHEN the request contains a backtick command, `${IFS}`, `; touch x`, `&amp;`, `\1`, or is exactly `-n`, the received prompt SHALL contain it byte-for-byte.
+    - WHEN `backend_invocation` is `commands` with a user template, the same payloads SHALL reach the stub verbatim and create no sentinel.
+    - IF the request is read from `--raw-input-file -`, THEN the received prompt SHALL be identical to the bytes on stdin, apart from the documented wrapper.
+  </acceptance_criteria>
+  <verification>
+    - `cd skills/prompt-improver &amp;&amp; bash scripts/assemble-generation-prompt.sh '$(touch /tmp/pi-sentinel) `touch /tmp/pi-sentinel2` &amp; \1'` — output contains the string verbatim, and `ls /tmp/pi-sentinel /tmp/pi-sentinel2` reports both missing.
+    - Search the scripts again for `eval`, `bash -c`, `sh -c`, and for `sed` with request-derived replacements; each remaining hit is either removed or carries no request text.
+  </verification>
+</task>
+
+<task id="2" name="smoke-test-injection-group" depends-on="1">
+  <description>Add a smoke group that drives the payloads through every input path and backend mode against stub CLIs.</description>
+  <requirements>
+    - Cover `--raw-input`, `--raw-input-file <path>`, `--raw-input-file -`, `--conversation-summary`, `backend_invocation` `scripts` and `commands`, and the no-jq `PATH`.
+    - The stub records the prompt it received (argv, file or stdin) so the test can compare it byte-for-byte.
+    - Sentinels live under a `mktemp -d` directory that the group removes afterwards.
+  </requirements>
+  <verification>
+    - `bash skills/prompt-improver/scripts/smoke-test.sh` exits 0 and prints the new group as passing.
+    - Temporarily revert one fix from task 1 and confirm the new group fails, then restore it.
+  </verification>
+</task>
+
+<task id="3" name="docs-and-changelog" depends-on="1">
+  <description>Document the guarantee and the caller-side limit.</description>
+  <requirements>
+    - The `--raw-input` help line says the caller's shell expands `$(…)` before the script runs, and points at `--raw-input-file -` with a quoted heredoc.
+    - Add a `CHANGELOG.md` entry.
+  </requirements>
+  <verification>
+    - `bash skills/prompt-improver/scripts/generate-prompt.sh --help` shows the new line.
+    - `CHANGELOG.md` contains the new entry.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: task 1, then tasks 2 and 3, which are independent of each other.</strategy>
+  <constraints>
+    - NEVER put a destructive command such as `rm -rf` in a test, fixture or manual check. If the fix is incomplete, the test runs it. Use `touch "$SENTINEL"` under a temp directory instead.
+    - Pass the request through unchanged. Do not reject, strip or escape it in the generated prompt.
+    - Keep exit codes and the `HOST_BOUNCE:` stdout prefixes unchanged.
+    - Tests check correctness: implement the general logic, and do not delete, skip or loosen existing assertions to get a pass. If a test is wrong, report it instead of changing it.
+  </constraints>
+  <out-of-scope>
+    - Changing how the host agent or the caller's shell quotes arguments.
+    - `mcp/`: it is stateless and runs no shell.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If a backend CLI can only accept the prompt in a form that its own shell re-parses, name that backend once, route it through a file or stdin where the CLI allows it, and continue with the others. Do not invent a content filter as a workaround.
+  </escape>
+</execution>
+
+<check>
+  - Re-read every changed file, and confirm no placeholders, no `echo "$user_text"`, and no new `eval`.
+  - Run `bash skills/prompt-improver/scripts/smoke-test.sh`.
+  - Run `bash tests/smoke-test.sh`.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails. Fix those and re-run the commands above.
+  - Report status for each acceptance criterion: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

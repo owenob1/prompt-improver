@@ -1,0 +1,132 @@
+<context>
+  <project>Pure-Bash Agent Skill (no build step) in `skills/prompt-improver/`, plus `mcp/` (TypeScript Cloudflare Worker) and `site/` (Astro). CI is GitHub Actions in `.github/workflows/ci.yml`, running on Ubuntu and macOS.</project>
+  <scope>`.github/workflows/ci.yml`, a new `.shellcheckrc` at the repo root, every git-tracked shell script (`skills/prompt-improver/scripts/**/*.sh`, `tests/*.sh`, `bench/**/*.sh`, plus any extensionless script with a bash shebang, such as the smoke-test `_stub`), and `CHANGELOG.md`.</scope>
+  <conventions>
+    - Bash 3.2 (macOS) is supported: no `mapfile`, no `${var,,}`, and empty arrays under `set -u` use `${arr[@]+"${arr[@]}"}`.
+    - Use `printf '%s\n'`, never `echo "$user_text"`. Use `grep … <<<"$VAR"`, never `echo "$VAR" | grep`.
+    - Use POSIX classes (`[[:space:]]`, `grep -w`). Do not use `\s`, `\b` or BRE `\|`, because BSD grep lacks them.
+    - Do not pipe large strings into an early-exiting `grep -q` under `pipefail`. Use `[[ "$VAR" == *"needle"* ]]` instead.
+    - `lib/settings.sh` must never assign `SCRIPT_DIR`, and uses `_PI_*` names for its own paths. Smoke group `[2/8]` asserts this.
+    - jq's `//` treats `false` as missing, so `load_settings` keeps its explicit `if .key == null` checks.
+    - Group `[1/8]` already runs `bash -n` over every `scripts/**/*.sh`.
+  </conventions>
+  <current-behavior>CI has syntax checks (`bash -n`) and smoke tests, but no static analysis. CLAUDE.md states there is no linter.</current-behavior>
+  <desired-behavior>A CI job runs ShellCheck over every tracked shell script and fails on findings. The existing findings are fixed, or are suppressed with a stated reason, with no behaviour change.</desired-behavior>
+</context>
+
+<done>The new ShellCheck CI step exits 0 against the tree, `bash tests/smoke-test.sh` exits 0, and every inline `# shellcheck disable=` carries a one-line reason.</done>
+
+<assumptions>
+  <assumption status="confirmed">CI runs on both Ubuntu and macOS, and Bash 3.2 compatibility must survive every fix. (source: CLAUDE.md)</assumption>
+  <assumption status="default" category="scope">The files covered are every git-tracked file ending in `.sh`, plus tracked files whose first line is a bash or sh shebang. Reason: `_stub` and other extensionless helpers would otherwise go unchecked.</assumption>
+  <assumption status="default" category="threshold">The failing threshold is `--severity=warning`, which excludes `info` and `style`. Reason: "fix whatever it flags" is met at a bar that catches real bugs without a churn-heavy style rewrite. Raise the threshold later in one line.</assumption>
+  <assumption status="default" category="failure-handling">Suppress a finding inline with `# shellcheck disable=SCxxxx # reason` only when the flagged code is intentional. Examples are deliberate word-splitting, a variable consumed by a sourcing script, and the Bash 3.2 empty-array idiom. Reason: "fixing" these changes behaviour.</assumption>
+  <assumption status="default" category="scope">ShellCheck runs on the Ubuntu runner only. Reason: the result is platform-independent, so a macOS run doubles the cost for no new signal.</assumption>
+</assumptions>
+
+<research>
+  Look up before task 1, from the named source:
+  - Is `shellcheck` preinstalled on the current `ubuntu-latest` GitHub runner image, and which version? (source: actions/runner-images Ubuntu README)
+  - What is the current stable ShellCheck release, and do `.shellcheckrc` keys `shell=`, `source-path=SCRIPTDIR` and `external-sources=true` behave as expected in it? (source: koalaman/shellcheck releases and wiki "Directive")
+  Explore the codebase:
+  - Read `.github/workflows/ci.yml` for job names, triggers, runner matrix and action pinning style.
+  - Run `git ls-files` to list the target scripts, and read the `source` lines in `generate-prompt.sh` and `lib/*.sh` so `source-path` resolves them.
+  Record the pinned ShellCheck version with the date checked, and the source URLs, before task 1 starts.
+</research>
+
+<task id="1" name="baseline-and-config">
+  <description>Add `.shellcheckrc`, and capture the baseline findings before any fix.</description>
+  <requirements>
+    - `.shellcheckrc` sets `shell=bash`, `source-path=SCRIPTDIR` and `external-sources=true`, plus nothing that silences a whole check class globally.
+    - Write the baseline to `TASKS.md` as a table of check code, count and files. Every later fix ticks an entry in that table.
+  </requirements>
+  <verification>
+    - `shellcheck --version` matches the pinned version.
+    - `git ls-files -z '*.sh' | xargs -0 shellcheck --severity=warning` runs, and its finding count is recorded in TASKS.md.
+  </verification>
+</task>
+
+<task id="2" name="fix-findings" depends-on="1">
+  <description>Fix every finding at the chosen severity, file by file, without changing behaviour.</description>
+  <approach>
+    Commit before editing:
+    - Fix the code by default. Suppress inline only for intentional patterns, with a reason on the same line.
+    - Do not use a global `disable=` in `.shellcheckrc`, because it hides future real bugs in the same class.
+  </approach>
+  <examples>
+    <example>
+      <input>SC2086 on `cmd $flags` where `flags` is intentionally a space-separated option list.</input>
+      <output>`# shellcheck disable=SC2086 # intentional word-splitting of option list`</output>
+      <reasoning>Quoting it would pass all the flags as a single argument, which is a behaviour change.</reasoning>
+    </example>
+    <example>
+      <input>SC2086 on `rm $tmpfile`.</input>
+      <output>`rm "$tmpfile"`</output>
+      <reasoning>This is a single path with no intended splitting, so it is a real bug to fix.</reasoning>
+    </example>
+    <example>
+      <input>SC2034 on a `_PI_*` variable in `lib/settings.sh` that is read by the scripts that source it.</input>
+      <output>An inline disable with the reason "read by sourcing scripts", or an `export` only if it is already exported elsewhere.</output>
+      <reasoning>ShellCheck cannot see cross-file use. Renaming the variable or assigning `SCRIPT_DIR` would break smoke group `[2/8]`.</reasoning>
+    </example>
+  </examples>
+  <acceptance_criteria>
+    - WHEN `shellcheck --severity=warning` runs over the target file list, it SHALL exit 0.
+    - WHEN `bash tests/smoke-test.sh` runs after the fixes, it SHALL exit 0 with the same group count as before.
+    - IF a fix would need a Bash 4+ feature, THEN the script SHALL keep its Bash 3.2 form, with an inline suppression instead.
+  </acceptance_criteria>
+  <verification>
+    - `git ls-files -z '*.sh' | xargs -0 shellcheck --severity=warning; echo $?` prints `0`.
+    - `bash tests/smoke-test.sh` exits 0.
+    - `git grep -n 'shellcheck disable=' | grep -v '# .*#'` returns nothing, which confirms every suppression has a reason.
+  </verification>
+</task>
+
+<task id="3" name="ci-job" depends-on="2">
+  <description>Add a ShellCheck job, or step, to `.github/workflows/ci.yml`, and document it.</description>
+  <requirements>
+    - The job runs on the same triggers as the existing jobs and on the Ubuntu runner, and it uses the researched install path. Pin the version if it is not preinstalled.
+    - The file list is computed with `git ls-files`, including bash-shebang extensionless files. It is not a hardcoded glob.
+    - Add a `CHANGELOG.md` entry, and update CLAUDE.md "There is no typecheck, formatter, or linter" so it names the ShellCheck command.
+  </requirements>
+  <verification>
+    - `python3 -c "import yaml,sys;yaml.safe_load(open('.github/workflows/ci.yml'))"` exits 0.
+    - Run the exact shell command from the new CI step locally, and confirm it exits 0.
+    - Temporarily add `x=$1; rm $x` to a scratch tracked `.sh` file, confirm that the command exits non-zero, then revert the change.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Run the tasks in sequence. Keep the per-check checklist in TASKS.md, and tick each file as it passes.</strategy>
+  <constraints>
+    - Tests check correctness. Do not delete, skip or loosen smoke-test assertions to get a pass. If a test is wrong, report it instead of changing it.
+    - Do not rewrite `echo` into a different construct, or `printf` back into `echo`. Follow the conventions above when touching I/O lines.
+    - Leave `mcp/`, `site/` and the jq `null` checks in `load_settings` untouched.
+    - Keep each fix minimal. Do not refactor surrounding code in the same edit.
+  </constraints>
+  <out-of-scope>
+    - `info`/`style` findings, shfmt and formatting changes.
+    - Adding ShellCheck to the macOS job.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If a finding cannot be fixed without breaking Bash 3.2 or the macOS BSD-tool constraints, and a suppression would hide a real bug, name it once in the report and continue with the rest. Do not invent a workaround.
+  </escape>
+</execution>
+
+<check>
+  - Re-read every changed file, and confirm there are no placeholders and that every suppression carries a reason.
+  - Run `git ls-files -z '*.sh' | xargs -0 shellcheck --severity=warning`.
+  - Run `bash tests/smoke-test.sh`.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, and how to show it fails. Watch especially for quoting changes that alter argument splitting.
+  - Report the status of each requirement: done, partial or skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

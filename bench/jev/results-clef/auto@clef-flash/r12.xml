@@ -1,0 +1,121 @@
+<context>
+  <project>A pure-Bash Agent Skill (no build step, no package manager, no compiled code), plus `mcp/`, a TypeScript Cloudflare Worker that serves the skill's rules over MCP, and `site/`, the Astro + shadcn/ui info page that worker serves at `/`. It takes a vague coding request and rewrites it into a structured XML spec by shelling out to a *separate* coding CLI (`claude`, `grok`, `codex`, `gemini`, …) headlessly, then hands the result back to the host agent to execute.</project>
+  <scope>
+    - `skills/prompt-improver/scripts/lib/settings.sh` (the file to change)
+    - `skills/prompt-improver/scripts/smoke-test.sh`
+  </scope>
+  <current-behavior>`skills/prompt-improver/scripts/lib/settings.sh`: loads prompt-improver settings with sensible defaults and overrides. It contains `lib/settings.sh` today. Files that reference `settings.sh` today: `skills/prompt-improver/scripts/assemble-generation-prompt.sh`, `skills/prompt-improver/scripts/generate-prompt.sh`.</current-behavior>
+  <desired-behavior>Every reference that meant `lib/settings.sh` points to its new name or location, and every test, command and output behaves exactly as before. The code from `skills/prompt-improver/scripts/lib/settings.sh` lives in the new files, every caller loads each piece from its new location, and every test, command and output behaves exactly as before.</desired-behavior>
+  <conventions>
+    - Group `[1/8]` of the skill smoke test runs `bash -n` over every `scripts/**/*.sh`, so syntax errors are caught without a separate lint step. There is no typecheck, formatter, or linter.
+    - Every table lookup in `lib/settings.sh` has a hardcoded Bash fallback for when `jq` is absent.
+    - `lib/settings.sh` must never assign `SCRIPT_DIR`. It's sourced by scripts that own that variable; it uses `_PI_*` names for its own paths.
+    - Bash 3.2 (macOS) is supported.
+    - Put each candidate in its own question (the state stays the request, plus the target for L1b); rows packed into the state lose accuracy.
+    - The plugin skill path is a symlink to the canonical skill folder.
+  </conventions>
+  <user-request>
+    split lib/settings.sh into settings.sh and routing.sh without changing behaviour
+  </user-request>
+</context>
+
+<done>Every reference that meant `lib/settings.sh` points to its new name or location, and every test, command and output behaves exactly as before.</done>
+
+<task id="1" name="restructure-settings">
+  <description>Restructure `lib/settings.sh` as the request describes and update every reference to it, keeping behaviour unchanged. Split `skills/prompt-improver/scripts/lib/settings.sh` into several files as the request describes, update every reference to the moved code, and keep behaviour unchanged.</description>
+
+  <approach>
+    Commit before editing:
+    - Before editing, run `bash tests/smoke-test.sh` and record which tests pass and fail, so the run after the change can be compared line for line.
+    - Before editing, list every occurrence with `git grep -nF -- 'lib/settings.sh'` across code, tests, scripts, configuration, documentation and build files, and mark each line as either a reference to this item or an unrelated use of the same text.
+    - Before moving code, write down which functions, types and constants go into which new file, and which of them call each other across the new boundaries; settle where shared helpers live so that no import cycle appears.
+    - Choose one mechanism and commit to it: a language-aware rename (editor or language-server refactor) when one is available, otherwise a scripted replacement applied only to the inventoried lines and reviewed hunk by hunk. Criteria: every inventoried reference covered, no unrelated match changed.
+    - Settle the split boundary first: keep in `settings.sh` the path/layer bootstrap (lines 14-23, `pi_set_project_dir`), the jq helpers (`_pi_have_jq`, `_pi_json_ok`, `_pi_settings_files_ordered`, `_pi_settings_files_priority`, `_pi_merged_object_json`, `_pi_first_array_json`), `get_setting`, `load_settings`, `_pi_resolve_skill_path`, `get_generation_settings_overlay`, and the `_PI_BUILTIN_*` constants. Move to `routing.sh` the model/backend resolution and limit detection (lines 132-262 model parts, 424-961 except `_pi_resolve_skill_path`, and `target_family_for_model`). Decide whether `_pi_matches_any_pattern`, `_pi_text_matches` and `pi_is_safe_model_id` stay in `settings.sh` (recommended: they are generic helpers) so `routing.sh` only depends on `settings.sh` and never the reverse.
+    - Check the cross-boundary calls so there is one direction only: `routing.sh` calls `_pi_have_jq`, `_pi_merged_object_json`, `_pi_first_array_json`, `_pi_text_matches` and the `_PI_BUILTIN_*` constants (lines 166-172) from `settings.sh`. `load_settings` (lines 265-398) calls none of the moved functions; `pi_route_model` (line 415) reads `FAST_PATH_JSON` set by `load_settings`. Confirm that with a `git grep` of each moved function name inside the remaining `settings.sh` before cutting.
+    - Handle the `export -f` block at lines 999-1004: split it so each file exports exactly the functions it defines. Keep the original order of names within each statement, and make sure no function is exported twice or dropped (`pi_set_project_dir`, `pi_is_safe_model_id`, `pi_route_model`, `_pi_resolve_skill_path` are easy to misplace).
+    - Decide how callers load both files without changing sourcing order: `generate-prompt.sh` and `assemble-generation-prompt.sh` currently source only `lib/settings.sh`, so either add a `source` of `routing.sh` after it in each caller (one line, using their own `SCRIPT_DIR`), or have the tail of `settings.sh` source `routing.sh` via `_PI_SETTINGS_DIR`. Recommend the latter, because the callers then change only on lines that reference the renamed item, and `routing.sh` must still not assign `SCRIPT_DIR` (smoke group `[2/8]`). Give `routing.sh` the same `set -euo pipefail` and no top-level side effects beyond function definitions and `export -f`.
+    - Keep the moved text byte-identical, including the bash fallbacks that must pair with `runtime-defaults.json` (`_builtin_normalize_model_id`, `get_model_fallback_chain`, `infer_backend_for_model`, `_pi_host_from_env`, `_pi_backend_for_process_names`, `detect_backend`) and the `<<<"$(…)"` loops with early `return` (lines 56-57, 87-93, 108-114). Check that smoke groups `[2/8]`, `[9]`-`[11]` and any grep in `smoke-test.sh` or `mcp/scripts/pack.mjs` that reads function bodies from `lib/settings.sh` now look in `routing.sh` for the moved ones, and flag any such grep that spans both files.
+  </approach>
+
+  <requirements>
+    <group name="references">
+      - Every inventoried reference to `lib/settings.sh` that means this item, including comments, documentation and help text, now reads `routing.sh`.
+      - Occurrences of `lib/settings.sh` that mean something else (another variable, part of a longer name, ordinary prose) are unchanged.
+    </group>
+    <group name="behaviour">
+      - Apart from names, locations and the import lines they require, no logic, parameters, defaults, return values, output or exit codes change.
+      - Code moved into the new files is moved verbatim; the only edits allowed are the imports, exports and visibility changes that the split itself requires.
+      - No copy of `lib/settings.sh` is left beside `routing.sh`: the old definition or file is removed, not duplicated.
+    </group>
+  </requirements>
+
+  <examples>
+    <example>
+      <input>a string, comment or configuration value that contains `lib/settings.sh`</input>
+      <output>updated to `routing.sh` when it names this item (a lookup key, a path, a documented name); unchanged when it is the same text used for something else</output>
+      <reasoning>String references break at runtime rather than at compile time, so each one is decided by what it refers to, not by whether the text matches.</reasoning>
+    </example>
+    <example>
+      <input>a function moved to a new file that is still called by code remaining in `skills/prompt-improver/scripts/lib/settings.sh`</input>
+      <output>the remaining code imports it from the new file; the function is defined exactly once and no import cycle appears</output>
+      <reasoning>A split preserves behaviour only if every call still reaches the one moved definition.</reasoning>
+    </example>
+  </examples>
+
+  <verification>
+    - `git grep -nF -- 'lib/settings.sh'` prints only lines that the inventory marked as unrelated uses of the same text, plus the deprecated alias if the request keeps the old name working.
+    - `git status --short` lists only files that appear in the inventory, plus the moved or newly created files the change requires.
+    - For each function, type and constant that `skills/prompt-improver/scripts/lib/settings.sh` defined before the change, `git grep -n` finds exactly one definition after the change.
+    - `bash tests/smoke-test.sh` passes, and the same tests pass and fail as in the baseline run recorded before the change.
+    - `npm run typecheck` succeeds with no new errors.
+    - `bash -n skills/prompt-improver/scripts/lib/settings.sh` succeeds.
+  </verification>
+</task>
+
+<task id="2" name="regression-coverage-and-changelog" depends-on="1">
+  <description>Record the change where the project keeps its tests and history.</description>
+  <requirements>
+    - In `skills/prompt-improver/scripts/smoke-test.sh`: Update references to `lib/settings.sh` in this file to `routing.sh`; do not change what any test asserts, and do not add or remove tests.
+  </requirements>
+  <verification>
+    - `bash tests/smoke-test.sh` passes.
+    - `git diff --name-only` lists `skills/prompt-improver/scripts/smoke-test.sh`.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: task 2 depends on task 1.</strategy>
+  <constraints>
+    - Change only what the rename, move or split requires: do not fix bugs, reformat, reorder code or rename other names (parameters, helpers, tests) that the request does not mention, even ones noticed along the way.
+    - In the callers of `settings.sh` (`skills/prompt-improver/scripts/assemble-generation-prompt.sh`, `skills/prompt-improver/scripts/generate-prompt.sh`), change only the lines that reference the renamed or moved item.
+  </constraints>
+  <out-of-scope>
+    - Bug fixes, new features, API changes and style cleanups noticed during the restructuring; list them in the final report instead.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If a reference to `lib/settings.sh` could mean either this item or something else with the same name, list it with file and line and ask instead of guessing.
+    If `routing.sh` already exists in the same scope or at the destination, stop and ask; do not overwrite or merge it.
+    If `lib/settings.sh` turns out to be used outside the repository (a published API, import path, command name or configuration key), stop and ask whether to keep a deprecated alias before removing it.
+    If the planned split creates an import cycle that only a redesign would remove, stop and describe the cycle instead of restructuring the code.
+    If the change would alter any output, error message or runtime path, or the request is ambiguous or contradicts what the code shows, stop and ask rather than guessing or working around it.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read every changed file and the full `git diff`; confirm each hunk only renames, moves, or updates an import or reference, and revert any hunk that does anything else.
+  - Re-read every changed file and confirm each project rule listed under conventions still holds.
+  - Run `bash tests/smoke-test.sh` and confirm it passes.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails. Fix those and re-run the commands above.
+  - Compare the result against every point in the user request; report done / partial / skipped for each requirement.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

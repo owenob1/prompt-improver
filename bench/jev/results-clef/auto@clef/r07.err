@@ -1,0 +1,18 @@
+fast-path: jev L1 1549ms, prior cache, L1b 1414ms — triage=rough cell=cli-flag.output-format fit=? target=none multi=0.0217 clarity=1.2305 risk=0.2738 complexity=1.6647
+fast-path: tier C: cell cli-flag.output-format did not fit; LLM (high tier) with Jev grounding (3263ms)
+Gathered deterministic project context (4478 bytes).
+Using backend: claude via host CLI (claude) (model: opus)
+Trying backend: claude (model: opus)
+PASS: task blocks found (3)
+PASS: all tasks have verification (3/3)
+PASS: check block present
+PASS: typecheck/static-analysis command found
+PASS: escape clause present
+PASS: done line present
+PASS: stops block present
+PASS: assumptions block present
+WARN: 2 open questions in <assumptions> — ask the user before carrying out the spec
+PASS: check block re-reads changed files
+WARN: prompt exceeds 120 lines (136) without phasing
+
+VALIDATION: PASS (2 warning(s))

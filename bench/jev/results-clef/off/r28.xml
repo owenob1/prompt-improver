@@ -1,0 +1,104 @@
+<context>
+  <project>Repository with a pure-Bash Agent Skill (skills/prompt-improver/), a TypeScript Cloudflare Worker MCP server (mcp/), and an Astro + shadcn/ui info page (site/) that the Worker serves at /. Playwright is on PATH.</project>
+  <scope>The "settings page" named in the request. The provided context does not show where it lives. site/ is the only known UI, and it is described as an info page, not a settings page.</scope>
+  <conventions>mcp/ and site/ are served together by the Worker. Update CHANGELOG.md for user-facing changes. Do not duplicate skill files at the repo root.</conventions>
+  <current-behavior>The settings page does not work on mobile viewports. The specific failure was not stated.</current-behavior>
+  <desired-behavior>The settings page is usable at phone and tablet widths with no loss of desktop behaviour.</desired-behavior>
+</context>
+
+<done>At 375px, 768px and 1280px the settings page has no horizontal scroll, every control is visible and operable, interactive targets are at least 44×44px, and the site build plus the CI smoke suite exit 0.</done>
+
+<assumptions>
+  <assumption status="ask" category="scope">Which page is "the settings page"? The repo context shows no settings UI, only the site/ info page. Likely: a settings section or route inside site/, or a page in another project that this repo does not contain.</assumption>
+  <assumption status="default" category="ranges">Target widths are 375px, 768px and 1280px, plus a 320px no-overflow check. Reason: these cover common phones, tablets and desktop.</assumption>
+  <assumption status="default" category="terminology">"Work on mobile" means: no horizontal overflow, readable text at 16px or larger in inputs (this prevents iOS zoom-on-focus), 44px touch targets, and every setting reachable and savable without hover. Reason: the request names no specific bug.</assumption>
+  <assumption status="default" category="scope">Styling and layout changes only. Settings behaviour, data and APIs stay unchanged. Reason: the request is about layout.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase, stopping once the target file is known:
+  - Read site/package.json for the dev, build and check scripts. Read the Astro config and the Tailwind/shadcn config.
+  - Run one batch of searches, such as `rg -il "settings" site/src mcp/src`, to locate the settings page and its components.
+  - Confirm that the root layout has `<meta name="viewport" content="width=device-width, initial-scale=1">`.
+</research>
+
+<task id="1" name="locate-and-reproduce">
+  <description>Find the settings page and record how it fails at mobile widths before changing anything.</description>
+  <requirements>
+    - Record the file path(s) of the page and the components it uses.
+    - Start the site dev server, then take Playwright screenshots at 320px, 375px, 768px and 1280px. Save them under a scratch directory, not inside site/.
+    - List each concrete defect, for example overflowing tables, fixed widths, hover-only controls, or small tap targets.
+  </requirements>
+  <verification>
+    - Screenshots exist for all four widths.
+    - The defect list cites the selector or component responsible for each defect.
+  </verification>
+</task>
+
+<task id="2" name="responsive-fix" depends-on="1">
+  <description>Fix each recorded defect using the existing Tailwind breakpoints and shadcn components.</description>
+  <approach>
+    Commit before editing:
+    - Use mobile-first Tailwind responsive classes (base styles for mobile, `md:`/`lg:` for wider screens) on the existing components.
+    - Rejected alternative: a separate mobile page or JS width detection. That duplicates markup and breaks static rendering.
+  </approach>
+  <acceptance_criteria>
+    - WHEN the page renders at 320px or 375px, the page SHALL have `document.documentElement.scrollWidth` equal to `window.innerWidth`.
+    - WHEN rendered at 375px, every input, select and switch SHALL have a bounding box of at least 44×44px and a computed font-size of at least 16px.
+    - WHEN rendered at 1280px, the layout SHALL match the pre-change screenshot except for the intended fixes.
+    - IF a settings control relies on hover, THEN the page SHALL expose the same action through tap or focus.
+  </acceptance_criteria>
+  <examples>
+    <example>
+      <input>Two-column label/control grid overflowing at 375px</input>
+      <output>`grid-cols-1 md:grid-cols-2`, with the label stacked above the control</output>
+      <reasoning>Stacking keeps every control full-width on phones, and desktop keeps its two columns.</reasoning>
+    </example>
+    <example>
+      <input>Wide data table inside settings</input>
+      <output>Wrap the table in `overflow-x-auto` scoped to the table container</output>
+      <reasoning>Tabular data loses meaning when its rows are reflowed. Scrolling the table alone keeps the page itself free of overflow.</reasoning>
+    </example>
+  </examples>
+  <verification>
+    - Run the site build script found in task 1 (e.g. `cd site && npm run build`), and run `npx astro check` if the project has it. Both exit 0.
+    - Run a Playwright script that asserts the criteria above at 320px, 375px, 768px and 1280px, and saves screenshots. Inspect each screenshot.
+    - Run `bash tests/smoke-test.sh` and confirm it exits 0.
+    - If mcp/ changed, run `cd mcp && npm ci && npm run typecheck && npm test` and confirm it exits 0.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: task 2 depends on the page and defects found in task 1.</strategy>
+  <constraints>
+    - Change only layout and styling. Leave settings logic, persistence and the /mcp route untouched.
+    - Do not edit generated shadcn primitives globally to fix one page. Apply classes at the usage site.
+    - Tests check correctness. Do not delete, skip or loosen existing assertions. If a test is wrong, report it.
+    - Add a CHANGELOG.md entry for the fix.
+  </constraints>
+  <out-of-scope>
+    - Redesigning the visual style, adding new settings, or touching the Bash skill scripts.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - If no settings page exists in this repository, stop after task 1 and report what was found.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If a requirement is contradictory or infeasible (for example, a control that cannot reach 44px without breaking desktop), name it once and continue with every part that is not blocked. Do not invent a workaround.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read every changed file and confirm there are no placeholders or leftover debug styles.
+  - Re-run the site build, the Playwright viewport assertions, and `bash tests/smoke-test.sh`.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails.
+  - Report the status of each acceptance criterion: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

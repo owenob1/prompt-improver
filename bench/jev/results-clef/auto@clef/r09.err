@@ -1,0 +1,21 @@
+fast-path: jev L1 3485ms, prior cache, L1b 1172ms — triage=rough cell=config.env-var fit=true target=none multi=0.0401 clarity=1.2864 risk=0.2993 complexity=1.2555
+fast-path: compiled config.env-var: 20/49 items, 30 dropped by guards or slots; gaps=1 valid=true warnings=3
+fast-path: tier B: compiled from config.env-var, an LLM writes only verification (fill) (5122ms so far)
+Gathered deterministic project context (4478 bytes).
+fast-path: tier B prompt is 8196 bytes; the LLM writes only the gap sections.
+Using backend: claude via host CLI (claude) (model: sonnet)
+Trying backend: claude (model: sonnet)
+fast-path: tier B merged the gap sections into the compiled spec.
+PASS: task blocks found (2)
+PASS: all tasks have verification (2/2)
+PASS: check block present
+PASS: explicit non-typed or script verification found
+PASS: escape clause present
+PASS: done line present
+PASS: stops block present
+WARN: no <assumptions> block — list the gaps the request leaves open, each confirmed, default or ask
+WARN: spec runs tests but does not protect them — say tests may not be skipped, loosened or special-cased to get a pass
+PASS: check block re-reads changed files
+WARN: UI-related task missing visual verification requirement
+
+VALIDATION: PASS (3 warning(s))

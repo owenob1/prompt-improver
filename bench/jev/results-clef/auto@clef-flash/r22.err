@@ -1,0 +1,22 @@
+fast-path: jev L1 1774ms, prior 1374ms, L1b 1303ms — triage=rough cell=ci.workflow fit=true target=none multi=0.1268 clarity=1.5585 risk=0.4092 complexity=1.5089
+fast-path: compiled ci.workflow: 15/48 items, 33 dropped by guards or slots; gaps=3 valid=true warnings=3
+fast-path: tier C: cell ci.workflow leaves too much unfilled (description, verification, check); LLM (high tier) with Jev grounding (3548ms)
+Gathered deterministic project context (4581 bytes).
+Using backend: claude via host CLI (claude) (model: opus)
+Trying backend: claude (model: opus)
+PASS: task blocks found (2)
+PASS: all tasks have verification (2/2)
+PASS: check block present
+PASS: explicit non-typed or script verification found
+PASS: escape clause present
+PASS: done line present
+PASS: stops block present
+PASS: assumptions block present
+WARN: spec runs tests but does not protect them — say tests may not be skipped, loosened or special-cased to get a pass
+WARN: vague adjective "clean" detected
+WARN: no approach block — add one only when two designs were real, and state the choice
+PASS: check block re-reads changed files
+WARN: prompt exceeds 120 lines (121) without phasing
+WARN: UI-related task missing visual verification requirement
+
+VALIDATION: PASS (5 warning(s))

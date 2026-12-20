@@ -1,0 +1,110 @@
+<context>
+  <project>Pure-Bash Agent Skill under `skills/prompt-improver/`, plus `mcp/`, a TypeScript Cloudflare Worker that serves the skill's rules over MCP, with tests under `mcp/test/`. CI is GitHub Actions (`.github/workflows/ci.yml`) and runs on Ubuntu and macOS.</project>
+  <scope>The test or tests the user calls "the auth tests". The fast classifier pointed to `mcp/test/server.test.ts`; the skill smoke tests have no auth surface named in context. Confirm the target before editing.</scope>
+  <conventions>
+    - `mcp/` is generated from the skill. `mcp/src/validate.ts` and `mcp/src/assemble.ts` are line-for-line ports of the Bash scripts, so change them only together with their scripts.
+    - The MCP server is stateless and calls no model.
+    - Bash rules from CLAUDE.md, if a smoke group is involved: Bash 3.2 compatible, no `echo "$VAR" | grep`, no early-exiting `grep -q` on piped large strings under `pipefail`, POSIX character classes only.
+  </conventions>
+  <current-behavior>The auth tests pass sometimes and fail sometimes on CI. No failing log or error text was supplied.</current-behavior>
+  <desired-behavior>The auth tests pass on every CI run because the cause of the nondeterminism is removed, not because the tests are retried or loosened.</desired-behavior>
+</context>
+
+<done>The root cause of the auth-test flake is named with evidence, fixed, and the affected test file passes 30 consecutive local runs plus `cd mcp && npm run typecheck && npm test` and `bash tests/smoke-test.sh` exit 0.</done>
+
+<assumptions>
+  <assumption status="confirmed">The failures are intermittent and appear on CI (source: the request).</assumption>
+  <assumption status="default" category="scope">"Auth tests" means the auth-related cases in `mcp/test/server.test.ts`. Reason: the classifier selected that file and it is the only server-facing test suite named in context. Task 1 confirms this from CI history before any edit.</assumption>
+  <assumption status="default" category="failure handling">A test is "fixed" when its own nondeterminism is removed. Retries, longer blanket timeouts, or `.skip` do not count. Reason: those hide the flake rather than fix it.</assumption>
+  <assumption status="ask" category="scope">Which tests do you mean by "the auth tests", and do you have a failing CI run link? Likely: the auth cases in `mcp/test/server.test.ts`, or a smoke-test group that fails on macOS.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase in tiers, stopping once the target is known:
+  - Read `CLAUDE.md` and `.github/workflows/ci.yml` for which jobs run the tests and on which OS.
+  - Pull recent failing CI runs with `gh run list --workflow ci.yml --status failure --limit 20`, then `gh run view <id> --log-failed`. Record the failing test names, job, OS, and verbatim error text.
+  - One batch of targeted searches for auth in `mcp/test/` and `mcp/src/` (for example `rg -n -i "auth|token|bearer" mcp/test mcp/src`).
+  - Read the failing test and the code it exercises end to end before forming a hypothesis.
+</research>
+
+<task id="1" name="locate-and-reproduce">
+  <description>Identify the exact flaky tests and reproduce the failure locally.</description>
+  <requirements>
+    - List each flaky test by file and test name, with the CI run ids and verbatim error lines that show it failing.
+    - Run the affected test file in a loop of at least 30 iterations and record the failure count.
+    - If it does not fail locally, try the CI conditions that differ: `CI=true`, the CI Node version, test concurrency or shuffled order, and a constrained CPU (`taskset -c 0` on Linux).
+  </requirements>
+  <verification>
+    - `cd mcp && npm ci && for i in $(seq 1 30); do npx vitest run test/server.test.ts >/dev/null 2>&1 || echo "fail $i"; done` prints the local failure count (adapt the runner command to what `mcp/package.json` uses).
+    - The report names the tests and quotes at least one CI error line.
+  </verification>
+</task>
+
+<task id="2" name="fix-root-cause" depends-on="1">
+  <description>Remove the source of nondeterminism in the flaky tests or the code under test.</description>
+  <examples>
+    <example>
+      <input>Test asserts a token expires, using real `Date.now()` and a 1 ms window.</input>
+      <output>Freeze time with the runner's fake timers and assert on the frozen clock.</output>
+      <reasoning>Wall-clock timing varies with CI load; the expiry logic is what is under test, not the clock.</reasoning>
+    </example>
+    <example>
+      <input>Two tests share a module-level handle or env var, and one fails only when run after the other.</input>
+      <output>Reset the state in `beforeEach`/`afterEach` or construct fresh state per test.</output>
+      <reasoning>Order-dependent failure means leaked state; isolation fixes every ordering instead of the one seen.</reasoning>
+    </example>
+    <example>
+      <input>The test fails because the production code has a real race, such as an unawaited promise.</input>
+      <output>Fix the production code and keep the test assertion as it is.</output>
+      <reasoning>The test caught a real bug; changing the test would hide it from users.</reasoning>
+    </example>
+  </examples>
+  <acceptance_criteria>
+    - WHEN the affected test file runs 30 consecutive times locally, the runner SHALL exit 0 on all 30 runs.
+    - WHEN `cd mcp && npm run typecheck && npm test` runs, it SHALL exit 0.
+    - IF the cause is in production code, THEN the fix SHALL land in that code and the existing assertions SHALL remain unchanged.
+  </acceptance_criteria>
+  <verification>
+    - Re-run the 30-iteration loop from task 1 and confirm zero failures.
+    - `cd mcp && npm run typecheck && npm test` exits 0.
+    - `bash tests/smoke-test.sh` exits 0.
+    - `git diff --stat` shows no deleted or skipped tests (`git diff | rg -n "\.skip|\.only|retry"` returns nothing new).
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential. Task 2 depends on the evidence from task 1.</strategy>
+  <constraints>
+    - Tests check correctness. Fix the general cause, and do not delete, skip, retry or loosen existing assertions to get a pass. If a test is wrong, report it instead of changing it.
+    - Do not add test-runner retries or raise global timeouts; a timeout increase is allowed only on one named await with the measured reason stated.
+    - If the fix touches `mcp/src/validate.ts` or `mcp/src/assemble.ts`, make the matching change in `validate-prompt.sh` or `assemble-generation-prompt.sh` so `mcp/test/validate.test.ts` stays in sync.
+    - Add a `CHANGELOG.md` entry only if the fix changes user-facing behaviour.
+  </constraints>
+  <out-of-scope>
+    - Unrelated flaky tests found along the way: list them under Found, do not fix them.
+    - Changes to `.github/workflows/ci.yml` other than what the root cause requires.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If no auth tests exist or the flake cannot be reproduced or traced from CI logs, say so once with the commands and runs checked, and continue with any part that is not blocked. Do not add retries or skips as a workaround.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read every changed file and confirm no placeholders, skipped tests, or loosened assertions.
+  - Run `cd mcp && npm run typecheck`.
+  - Run `cd mcp && npm test` and `bash tests/smoke-test.sh`.
+  - Re-run the 30-iteration loop and report the count.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails. Fix those and re-run the commands above.
+  - Report status for each requirement: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found: (root cause with evidence, other flaky tests seen)
+    Unconfirmed: (for example macOS behaviour if only Linux was run, and where you looked)
+</check>

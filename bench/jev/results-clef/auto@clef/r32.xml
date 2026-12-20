@@ -1,0 +1,110 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill under skills/prompt-improver/ (no build step), plus mcp/ (TypeScript Cloudflare Worker serving the skill over MCP) and site/ (Astro + shadcn/ui info page served at /). CI runs on Ubuntu and macOS.</project>
+  <scope>Not specified by the request. Candidates: the skill's prompt content (SKILL.md, references/), the Bash scripts (scripts/, lib/, backends/), the experimental Jev fast path (compile/), mcp/, site/.</scope>
+  <conventions>
+    - CLAUDE.md and AGENTS.md are the rule files. Read both before proposing anything.
+    - SKILL.md and references/ are the product. Changes there follow references/prompting-principles.md, and validate-prompt.sh enforces part of it.
+    - mcp/src/validate.ts and mcp/src/assemble.ts are ports of validate-prompt.sh and assemble-generation-prompt.sh. A change to one needs the matching change to the other.
+    - Bash 3.2 compatible, POSIX grep classes, no `echo "$user_text"`, jq optional with Bash fallbacks kept in step.
+    - generate-prompt.sh exit codes 0–4 are load-bearing.
+    - User-facing changes go in CHANGELOG.md.
+  </conventions>
+  <current-behavior>The request "make it better" names no target, no defect and no measure of better.</current-behavior>
+</context>
+
+<done>The user has a ranked list of at most 8 evidence-backed improvement candidates for this repository, with the two open questions below answered or put to them, and no files changed.</done>
+
+<assumptions>
+  <assumption status="confirmed">Output mode is plan: propose, do not edit. (source: the request mode)</assumption>
+  <assumption status="confirmed">The full suite is `bash tests/smoke-test.sh`; the MCP server is checked with `cd mcp && npm ci && npm run typecheck && npm test`. (source: CLAUDE.md)</assumption>
+  <assumption status="ask" category="scope">Which part should get better? Likely: the generated specs (SKILL.md and references/), or the scripts and backend resolution in skills/prompt-improver/scripts/.</assumption>
+  <assumption status="ask" category="terminology">What does "better" mean here? Likely: higher-quality generated specs (fewer validator warnings, better bench scores), or fewer failures and faster runs (backend fallback, timeouts, fast-path hit rate).</assumption>
+  <assumption status="default" category="scope">Until answered, survey the whole repository read-only and rank findings across areas. Reason: a survey costs nothing and makes the two questions concrete.</assumption>
+  <assumption status="default" category="failure-handling">A failing check in the baseline counts as the top-ranked candidate. Reason: a broken suite outranks any enhancement.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase, cheapest first, stopping once each area has evidence:
+  - Read CLAUDE.md, AGENTS.md, CHANGELOG.md (top entries) and README.md.
+  - Run the baseline checks in task 1 and keep their output.
+  - One batch of targeted reads per area: skills/prompt-improver/SKILL.md, references/prompting-principles.md, scripts/generate-prompt.sh, lib/settings.sh, docs/investigations/jev-v2-architecture.md, and any TODO/FIXME lines found with `git grep -n -E 'TODO|FIXME' -- skills mcp site`.
+  - If bench/ has stored results, read the latest report instead of re-running the bench.
+</research>
+
+<task id="1" name="baseline">
+  <description>Record the current state of every check, so candidates rest on output rather than impressions.</description>
+  <requirements>
+    - Run each command below and record exit code and the last 20 lines of output.
+    - Record `git status --short` before and after, to prove nothing changed.
+  </requirements>
+  <verification>
+    - Run `bash tests/smoke-test.sh` and record the exit code.
+    - Run `cd mcp && npm ci && npm run typecheck && npm test` and record the exit code.
+    - Run `bash skills/prompt-improver/scripts/validate-prompt.sh skills/prompt-improver/examples/fixtures/valid-prompt.xml` and confirm exit 0.
+  </verification>
+</task>
+
+<task id="2" name="survey-and-rank" depends-on="1">
+  <description>Find and rank concrete improvement candidates across the repository, without editing.</description>
+  <requirements>
+    - At most 8 candidates. Each has: area, file:line evidence, the problem in one sentence, the proposed change in one sentence, effort (S/M/L), risk (low/medium/high), and the check that would prove it.
+    - Rank by impact on the user of the skill first, effort second.
+    - Flag any candidate that would touch a paired file (validate-prompt.sh ↔ mcp/src/validate.ts, runtime-defaults.json ↔ Bash fallbacks) and name both files.
+    - Leave out style-only changes and anything CLAUDE.md marks as intentional (cross-host model resolution, overridable runtime tables, fast_path.mode shipping off).
+  </requirements>
+  <examples>
+    <example>
+      <input>validate-prompt.sh warns on a pattern that mcp/src/validate.ts does not.</input>
+      <output>Candidate, rank high: output drift between the two validators; change both and extend mcp/test/validate.test.ts.</output>
+      <reasoning>CLAUDE.md requires a line-for-line port, so drift is a real defect with a test that can show it.</reasoning>
+    </example>
+    <example>
+      <input>generate-prompt.sh picks a host CLI over the first CLI on PATH.</input>
+      <output>Not a candidate.</output>
+      <reasoning>CLAUDE.md documents this order as deliberate. Changing it reverses a design decision.</reasoning>
+    </example>
+    <example>
+      <input>A reference file is long and some sections overlap.</input>
+      <output>Candidate only with a measure: duplicated rule text quoted from both places, and a bench or validator result it would move. Otherwise list it under Found, unranked.</output>
+      <reasoning>The references are read verbatim by the generator; trimming without evidence risks spec quality for no shown gain.</reasoning>
+    </example>
+  </examples>
+  <verification>
+    - Every candidate cites at least one file:line that exists: confirm with `git grep -n` or a direct read.
+    - Run `git status --short` and confirm the output matches the task 1 baseline.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential. Task 1 first; task 2 may use one read-only subagent per area (skill prompts, scripts, mcp, site), checking each subagent's cited lines before accepting them.</strategy>
+  <constraints>
+    - Read-only: no edits, no commits, no `npm install` that writes a lockfile beyond what `npm ci` does.
+    - Do not run generate-prompt.sh against a real CLI; it spends model calls and is not needed for a survey.
+    - Do not treat a bench or smoke output that you did not run or read as evidence.
+  </constraints>
+  <out-of-scope>
+    - Implementing any candidate. That needs the user's answers to the two questions.
+    - Enabling the Jev fast path or changing its defaults.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If a baseline check cannot run (missing tool, network), name it once, record it under Unconfirmed, and continue the survey with the rest. Do not invent results.
+  </escape>
+</execution>
+
+<check>
+  Before reporting:
+  - Confirm no files were changed: `git status --short` matches the task 1 baseline.
+  - Re-confirm each cited file:line in the ranked list.
+  - Report status for each requirement in tasks 1 and 2: done / partial / skipped.
+  - Put the two ask questions (scope, meaning of better) to the user alongside the ranked list.
+  - Report:
+    Blocked on me: the two open questions
+    Changed: nothing
+    Found: the ranked candidates, then unranked observations
+    Unconfirmed: checks that did not run, and the areas and files read
+</check>

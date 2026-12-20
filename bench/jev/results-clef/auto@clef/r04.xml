@@ -1,0 +1,104 @@
+<context>
+  <project>Pure-Bash Agent Skill (Bash 3.2+ on macOS and Linux, jq optional), plus `mcp/`, a TypeScript Cloudflare Worker that includes a line-for-line port of the validator.</project>
+  <scope>`skills/prompt-improver/scripts/validate-prompt.sh` (the defect), `skills/prompt-improver/scripts/smoke-test.sh` (regression case), `mcp/src/validate.ts` and `mcp/test/validate.test.ts` (only if the port shares the defect or parity needs a case), `CHANGELOG.md`.</scope>
+  <conventions>
+    - Do not pipe a large string into an early-exiting `grep -q` under `set -o pipefail`. SIGPIPE fails the pipeline on Ubuntu CI, so a match reads as a miss. Use `[[ "$VAR" == *"needle"* ]]` or `grep … <<<"$VAR"` instead (CLAUDE.md, the comment above smoke group `[3/8]`).
+    - Never use `echo "$VAR" | grep` or `echo "$user_text"`. Use `printf '%s\n'`.
+    - Use only POSIX character classes. No `\s`, `\b` or BRE `\|`, because BSD grep on macOS lacks them.
+    - `mcp/src/validate.ts` mirrors `validate-prompt.sh` line for line. `mcp/test/validate.test.ts` fails on any output drift.
+  </conventions>
+  <current-behavior>For large prompts that contain a `<check>` block, `validate-prompt.sh` reports "no check block found".</current-behavior>
+  <desired-behavior>A `<check>` block is detected at any prompt size. Small prompts produce exactly the same output and exit status as they do today.</desired-behavior>
+  <error>no check block found</error>
+</context>
+
+<done>A large prompt with a `<check>` block passes the check-block test, a new smoke regression case fails on the old code and passes on the fix, and `bash tests/smoke-test.sh` plus `cd mcp && npm run typecheck && npm test` all exit 0.</done>
+
+<assumptions>
+  <assumption status="confirmed">The message text "no check block found" is produced in validate-prompt.sh (source: the request and the repository grounding).</assumption>
+  <assumption status="default" category="scope">"Big" means large enough to exceed one pipe buffer (more than 64 KiB). Reproduce it by padding `examples/fixtures/valid-prompt.xml` with filler before `<check>`, and record the smallest size that fails. Reason: the original input was not supplied, and the SIGPIPE trap is size-dependent.</assumption>
+  <assumption status="default" category="failure handling">Root-cause hypothesis: a `printf`/`echo … | grep -q` pipeline under `pipefail`, which turns a successful match into a failure. Confirm this by reproduction before editing. Reason: this is the documented trap for this repository.</assumption>
+</assumptions>
+
+<task id="1" name="reproduce-and-regress">
+  <description>Reproduce the false "no check block found" error and add a failing regression case before any fix.</description>
+  <requirements>
+    - Build the padded large-prompt input inside the smoke test at runtime, using `printf`. Do not commit a large fixture file.
+    - Record the actual output, the exit status, and the smallest size that triggers the error.
+    - Name the smoke case after the symptom, for example "large prompt with check block is not reported missing".
+  </requirements>
+  <verification>
+    - Run `cd skills/prompt-improver && bash scripts/validate-prompt.sh /tmp/big-prompt.xml` and confirm that "no check block found" appears before the fix.
+    - Run `bash skills/prompt-improver/scripts/smoke-test.sh` and confirm the new case fails against the unchanged validator.
+  </verification>
+</task>
+
+<task id="2" name="fix-root-cause" depends-on="1">
+  <description>Fix the line that misdetects `<check>` on large input. Also fix every other check in the file that uses the same construct.</description>
+  <acceptance_criteria>
+    - WHEN the input is larger than 64 KiB and contains a `<check>` block that re-reads files, validate-prompt.sh SHALL NOT print "no check block found".
+    - WHEN `examples/fixtures/valid-prompt.xml` is validated, validate-prompt.sh SHALL exit 0 with output byte-identical to the pre-fix output.
+    - WHEN `examples/fixtures/invalid-prompt.xml` is validated, validate-prompt.sh SHALL exit 1 with output byte-identical to the pre-fix output.
+    - IF the input truly has no `<check>` block, THEN validate-prompt.sh SHALL still print "no check block found", at any size.
+  </acceptance_criteria>
+  <approach>
+    Commit before editing:
+    - Replace each affected `… | grep -q` pipeline with `[[ "$VAR" == *"needle"* ]]`, or with `grep -q … <<<"$VAR"` where a regex is required. Do not disable `pipefail` or append `|| true`: both would hide real failures.
+    - List every other pipe-into-`grep -q` occurrence in the file, such as the `<task>`, `<verification>`, `<escape>` and `<done>` checks. Each one shares the defect, so fix it in the same change.
+  </approach>
+  <verification>
+    - Run `bash -n skills/prompt-improver/scripts/validate-prompt.sh` and confirm exit 0.
+    - Capture the output for both fixtures before and after the fix, then `diff` the two captures. Expect no differences.
+    - Re-run the task 1 reproduction and confirm that "no check block found" is absent.
+    - Run `git stash push -- skills/prompt-improver/scripts/validate-prompt.sh`, then `bash tests/smoke-test.sh`, and confirm the new case fails. Then run `git stash pop`.
+  </verification>
+</task>
+
+<task id="3" name="mcp-parity-and-changelog" depends-on="2">
+  <description>Keep the TypeScript port in agreement with the fixed validator, and record the fix.</description>
+  <requirements>
+    - Read `mcp/src/validate.ts`. If the port has an equivalent size-dependent defect, fix it the same way. If it does not, leave it unchanged.
+    - Add a large-prompt case to `mcp/test/validate.test.ts` that asserts the check-block result matches the Bash output.
+    - Add a Fixed entry to `CHANGELOG.md`: "large prompts were falsely reported as missing a `<check>` block".
+  </requirements>
+  <verification>
+    - Run `cd mcp && npm ci && npm run typecheck && npm test` and confirm exit 0.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Run the tasks in order: 1, then 2, then 3.</strategy>
+  <constraints>
+    - Callers of validate-prompt.sh must keep working without edits. These are `generate-prompt.sh`, `compile/pipeline.sh`, `bench/run.sh` and `bench/jev/authoring/validate-cell.sh`.
+    - Keep the validator's interface, messages and exit codes unchanged. Do not truncate or skip large input to avoid the failure.
+    - The validator must still run under Bash 3.2: no `mapfile` and no `${var,,}`.
+    - Tests check correctness. Implement the general fix, and do not delete, skip or loosen existing assertions to get a pass. If a test is wrong, report it instead of changing it.
+  </constraints>
+  <out-of-scope>
+    - New validator checks or options, and changes to warning thresholds.
+    - Unrelated defects found along the way. List them under Found instead of fixing them.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If the symptom cannot be reproduced at any size, report the commands, sizes and environment you tried, and do not change code on speculation. If the root cause lies outside validate-prompt.sh, name where it is once and continue with the regression case.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read every changed file and confirm there are no placeholders, no silenced stderr, and no `|| true` masking a check.
+  - Run `bash tests/smoke-test.sh`.
+  - Run `cd mcp && npm run typecheck && npm test`.
+  - Run `git diff --stat` and confirm it lists only validate-prompt.sh, smoke-test.sh, CHANGELOG.md, and the mcp validate files if they changed.
+  - Review the diff for merge-blocking problems only: file, line, why it is wrong, and how to show it fails.
+  - Give each acceptance criterion a status of done, partial or skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

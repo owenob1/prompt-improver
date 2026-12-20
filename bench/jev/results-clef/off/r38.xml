@@ -1,0 +1,105 @@
+<context>
+  <project>Pure-Bash Agent Skill (no build step) under `skills/prompt-improver/`, plus `mcp/` (TypeScript Cloudflare Worker) and `site/` (Astro). Bash 3.2 (macOS) and Linux are both supported; CI runs both.</project>
+  <scope>`skills/prompt-improver/scripts/generate-prompt.sh` and everything it passes the raw request through: `lib/settings.sh`, `lib/backend-common.sh`, `assemble-generation-prompt.sh`, `backends/*.sh`, the `backend_commands` template path (`backend_invocation: commands|auto`), and `fast-path.sh` → `compile/*`. Also `SKILL.md` (how the host passes the request) and smoke tests.</scope>
+  <conventions>
+    - Use `printf '%s\n' "$user_text"`, never `echo "$user_text"`; use `grep … <<<"$VAR"`, never `echo "$VAR" | grep` (CLAUDE.md).
+    - Bash 3.2: no `mapfile`, no `${var,,}`, guard empty arrays with `${arr[@]+"${arr[@]}"}`. POSIX grep classes only.
+    - Do not pipe large strings into `grep -q` under `pipefail`; use `[[ "$VAR" == *"needle"* ]]`.
+    - Model ids already go through `pi_is_safe_model_id` and `printf %q` for `{model}`; the request text needs equivalent treatment wherever it reaches a command line or template.
+    - `--raw-input-file -` with a quoted heredoc (`<<'REQ'`) is the documented way to pass a request with no shell expansion.
+  </conventions>
+  <current-behavior>Unverified whether a request containing `$(…)`, backticks, `;`, `|`, `&&`, `${…}`, globs, a leading `-n`, or newlines is ever evaluated, word-split, glob-expanded or altered on its way from `generate-prompt.sh` to the generator CLI.</current-behavior>
+  <desired-behavior>Any request text reaches the generator byte-for-byte as data, wrapped in `<raw-request-to-improve>`, and no part of it is ever executed by the skill's scripts.</desired-behavior>
+</context>
+
+<done>A new smoke group feeds hostile requests through `generate-prompt.sh` (stub CLIs, both invocation modes, with and without jq), every canary file stays absent, the stub receives the literal text, and `bash tests/smoke-test.sh` exits 0.</done>
+
+<assumptions>
+  <assumption status="confirmed">Expansion done by the caller's own shell (for example `--raw-input "$(rm -rf /)"` in double quotes) happens before the script runs and cannot be undone inside it (source: Bash semantics). The fix there is documentation in `SKILL.md`, not code.</assumption>
+  <assumption status="default" category="scope">Cover every request entry point: `--raw-input`, `--raw-input-file <path>`, `--raw-input-file -`, and per-prompt `model:<id>` parsing. Reason: a hole in any one path defeats the guarantee.</assumption>
+  <assumption status="default" category="failure-handling">If a `backend_commands` template places `{prompt}` (or similar) somewhere it would be shell-evaluated, the request is substituted via `printf %q` or passed by file/stdin, never interpolated raw. Reason: matches the existing `{model}` handling.</assumption>
+  <assumption status="default" category="output-format">The request is not escaped, stripped or rewritten in the generator prompt beyond existing Unicode Tag stripping. Reason: the generator must see what the user wrote.</assumption>
+</assumptions>
+
+<task id="1" name="audit-request-data-flow">
+  <description>Trace the raw request from argument parsing to the backend CLI and list every place it is expanded, evaluated or rendered.</description>
+  <requirements>
+    - Read CLAUDE.md, then `generate-prompt.sh`, `lib/settings.sh`, `lib/backend-common.sh`, `assemble-generation-prompt.sh`, each `backends/*.sh`, and `fast-path.sh` plus the `compile/` scripts it calls.
+    - Run one batch of targeted searches across `skills/prompt-improver/scripts/` for `eval`, `bash -c`, `sh -c`, `echo "$`, unquoted `$RAW`/request variables, `sed` substitutions using request text, `envsubst`, and backtick or `$(` around request variables. Stop once the sinks are known.
+    - Record each sink as file:line, how the text reaches it, and whether it is exploitable.
+  </requirements>
+  <verification>
+    - The list names every file above with either a sink or "no sink found".
+  </verification>
+</task>
+
+<task id="2" name="fix-sinks-and-document" depends-on="1">
+  <description>Make every sink from task 1 treat the request as data, and document safe invocation for hosts.</description>
+  <approach>
+    Commit before editing:
+    - Pass request text by file or stdin (already supported by `backend-common.sh` for the 120 KB cap) or as a single quoted argv element. Not by sanitising or rejecting metacharacters: rejecting would refuse legitimate requests about shell code.
+    - For the `commands` template path, render request placeholders with `printf %q`, matching `{model}`.
+  </approach>
+  <acceptance_criteria>
+    - WHEN the request is `$(touch "$CANARY")`, `` `touch "$CANARY"` ``, `; touch "$CANARY"`, `${IFS}x`, `*`, `-n`, or a multi-line mix, `generate-prompt.sh` SHALL leave `$CANARY` absent.
+    - WHEN any of those requests runs against the stub CLI, the stub's captured prompt SHALL contain the request byte-for-byte inside `<raw-request-to-improve>`.
+    - WHILE `backend_invocation` is `commands` with a user template, the same requests SHALL leave `$CANARY` absent.
+    - WHEN jq is not on PATH, the above SHALL still hold.
+  </acceptance_criteria>
+  <requirements>
+    - Update `SKILL.md` so hosts pass the request with `--raw-input-file -` and a quoted heredoc delimiter (`<<'REQ'`), and state why double-quoted `--raw-input "…"` is unsafe for text with `$(`.
+    - Add a `CHANGELOG.md` entry.
+    - If `assemble-generation-prompt.sh` output changes, keep `mcp/src/assemble.ts` in step.
+  </requirements>
+  <verification>
+    - `bash skills/prompt-improver/scripts/smoke-test.sh` exits 0.
+    - `cd mcp && npm ci && npm run typecheck && npm test` exits 0 if assembler output changed.
+  </verification>
+</task>
+
+<task id="3" name="smoke-group-literal-requests" depends-on="2">
+  <description>Add a smoke group, following the stub-CLI groups `[19]`–`[24]`, that proves the acceptance criteria.</description>
+  <requirements>
+    - Run under `env -i` with the stub-first PATH, in both `scripts` and `commands` invocation modes, and on the no-jq PATH.
+    - Feed requests via `--raw-input`, `--raw-input-file <tmpfile>` and `--raw-input-file -` (quoted heredoc).
+    - Assert canary absence and literal arrival with `[[ … == *"…"* ]]`, not `grep -q` in a pipe.
+  </requirements>
+  <verification>
+    - `bash tests/smoke-test.sh` exits 0 and prints the new group as passing.
+    - Temporarily reintroduce one sink (for example `eval` of the request) locally, confirm the new group fails, then revert.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: audit, fix, then test.</strategy>
+  <constraints>
+    - NEVER put a real destructive payload such as `rm -rf` in tests or manual runs; a regression would run it. Use `touch "$CANARY"` in a mktemp directory.
+    - Do not reject or strip shell metacharacters from requests; requests about shell code are legitimate.
+    - Do not loosen existing smoke assertions or `pi_is_safe_model_id`. Tests check correctness: implement the general fix, and if a test is wrong, report it instead of changing it.
+    - Keep exit codes 0–4 and the `HOST_BOUNCE:` output unchanged.
+  </constraints>
+  <out-of-scope>
+    - Protecting against expansion done by the caller's shell before the script runs (documentation only).
+    - The generator CLIs' own tool sandboxing.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If a backend CLI can only accept the prompt in a form that the shell would evaluate, name that backend once and continue with the rest. Do not invent a workaround.
+  </escape>
+</execution>
+
+<check>
+  - Re-read every changed file; confirm no placeholders and no new `echo "$…"` on request text.
+  - Run `bash tests/smoke-test.sh`, and the MCP commands if `assemble.ts` changed.
+  - Review the diff. List only merge-blocking problems: file, line, why it is wrong, how to show it fails.
+  - Report status for each acceptance criterion: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found: (the sink list from task 1)
+    Unconfirmed: (including where you looked)
+</check>

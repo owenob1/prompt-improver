@@ -1,0 +1,116 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill (markdown references, shell scripts, optional jq), plus `mcp/`, a TypeScript Cloudflare Worker that ports the skill's validator. There is no build step, formatter or linter. CI runs on Ubuntu and macOS.</project>
+  <scope>The skill lives in `skills/prompt-improver/`. All `scripts/...` paths below are relative to that directory. Files in scope: `scripts/lib/settings.sh`, `scripts/validate-prompt.sh`, `scripts/smoke-test.sh`, the backend lookup in `scripts/generate-prompt.sh`, `mcp/src/validate.ts`, `mcp/test/validate.test.ts`, and `CHANGELOG.md`.</scope>
+  <conventions>
+    - `lib/settings.sh` must never assign `SCRIPT_DIR`. It is sourced by scripts that own that variable, and it uses `_PI_*` names for its own paths. Smoke group `[2/8]` asserts this.
+    - `mcp/src/validate.ts` is a line-for-line port of `validate-prompt.sh`. Change both together, or `mcp/test/validate.test.ts` fails on output drift.
+    - Bash 3.2 must keep working. That rules out `mapfile` and `${var,,}`, and `${arr[@]}` on a possibly-empty array must use `${arr[@]+"${arr[@]}"}`.
+    - Use POSIX grep classes only. Do not use `echo "$VAR" | grep`; use `grep … <<<"$VAR"` or `[[ "$VAR" == *needle* ]]` instead, which avoids SIGPIPE under pipefail.
+    - Env overrides follow the `PROMPT_IMPROVER_*` naming.
+    - Update `CHANGELOG.md` for user-facing changes.
+  </conventions>
+  <current-behavior>The request reports two problems. First, sourcing `settings.sh` can overwrite the caller's `SCRIPT_DIR`, so `scripts/backends/*.sh` stop being found. Second, `validate-prompt.sh` hard-fails specs for repos that have no typecheck.</current-behavior>
+  <desired-behavior>The caller's `SCRIPT_DIR` survives sourcing, and backend scripts resolve. A missing typecheck produces a warning, and it is an error only when `PROMPT_IMPROVER_REQUIRE_TYPECHECK=1`.</desired-behavior>
+</context>
+
+<done>All of the following hold:
+- `bash tests/smoke-test.sh` exits 0.
+- `cd mcp && npm run typecheck && npm test` exits 0.
+- A spec with no typecheck step validates with a warning and exit 0, and the same spec exits 1 when `PROMPT_IMPROVER_REQUIRE_TYPECHECK=1`.</done>
+
+<assumptions>
+  <assumption status="confirmed">`settings.sh` must not assign `SCRIPT_DIR`, and smoke group `[2/8]` enforces this (source: CLAUDE.md). The leak may already be fixed. Task 1 confirms that before editing anything.</assumption>
+  <assumption status="confirmed">Changes to the validator must be mirrored in `mcp/src/validate.ts` (source: CLAUDE.md).</assumption>
+  <assumption status="default" category="terminology">"Typecheck hard-fail" means whatever check in `validate-prompt.sh` currently turns a missing typecheck command in `<check>` into an error. Reason: this is the only typecheck-related rule a structural validator can apply. Task 2 identifies the exact line first.</assumption>
+  <assumption status="default" category="comparison">Only the exact value `1` enables strict mode. Unset, empty, `0` and any other value mean warn. Reason: this matches the request wording literally.</assumption>
+  <assumption status="default" category="scope">The MCP port gets the same default (warn) and no env-var switch, because a Worker has no per-user environment. The port's output must still match the bash output when the variable is unset. Reason: this keeps drift tests green without inventing an MCP parameter.</assumption>
+  <assumption status="default" category="ordering">Warning wording follows the existing warnings in `validate-prompt.sh`, for example the "open questions" warning. Reason: this keeps output consistent.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase. Stop once the target lines are known.
+  - Read `CLAUDE.md` and `AGENTS.md`.
+  - In `scripts/lib/settings.sh`, find every assignment to or export of `SCRIPT_DIR`, and every path built from it.
+  - In `scripts/generate-prompt.sh`, find where `backends/<name>.sh` is resolved and which directory variable it uses.
+  - In `scripts/validate-prompt.sh`, find the rule that mentions typecheck and determine whether it currently errors or warns.
+  - In `mcp/src/validate.ts`, find the matching rule.
+  - In `scripts/smoke-test.sh`, read group `[2/8]` and the validator groups.
+</research>
+
+<task id="1" name="fix-settings-path-leak">
+  <description>Make sure sourcing `scripts/lib/settings.sh` leaves the caller's `SCRIPT_DIR` unchanged, so that `scripts/backends/*.sh` resolve from `generate-prompt.sh`.</description>
+  <requirements>
+    - Rename any `SCRIPT_DIR` use inside `settings.sh` to a `_PI_*` variable. If there is none, report "already fixed" and do not edit.
+    - If backend lookup in `generate-prompt.sh` depends on a value that `settings.sh` overwrites, point it at the caller's `SCRIPT_DIR`.
+    - Add a smoke assertion to `scripts/smoke-test.sh`. It sets `SCRIPT_DIR=/tmp/sentinel`, sources `settings.sh`, and checks the value is unchanged. Skip this if group `[2/8]` already covers the case.
+  </requirements>
+  <acceptance_criteria>
+    - WHEN a script sets `SCRIPT_DIR` and then sources `lib/settings.sh`, `SCRIPT_DIR` SHALL hold the same value afterwards.
+    - WHEN `generate-prompt.sh` runs against a stub `claude` on PATH, it SHALL invoke `scripts/backends/claude.sh` and SHALL NOT exit 3 with `HOST_BOUNCE:NO_HEADLESS`.
+  </acceptance_criteria>
+  <verification>
+    - `cd skills/prompt-improver && bash -n scripts/lib/settings.sh`, which exits 0
+    - `grep -nE '(^|[^_A-Za-z])SCRIPT_DIR=' scripts/lib/settings.sh`, which returns no lines
+    - `bash scripts/smoke-test.sh`, which exits 0 and shows group `[2/8]` passing
+  </verification>
+</task>
+
+<task id="2" name="validate-prompt-soft-typecheck" depends-on="1">
+  <description>Downgrade the missing-typecheck rule in `validate-prompt.sh` to a warning, with `PROMPT_IMPROVER_REQUIRE_TYPECHECK=1` restoring the error. Mirror the default behaviour in `mcp/src/validate.ts`.</description>
+  <requirements>
+    - In strict mode the error message stays as it is today.
+    - In default mode, emit a warning line in the validator's existing warning format.
+    - Add a fixture whose `<check>` block has no typecheck command, for example `examples/fixtures/no-typecheck-prompt.xml`. Add smoke cases that run it in both modes.
+    - Update the error-to-warning behaviour in `mcp/src/validate.ts` so it matches, and extend `mcp/test/validate.test.ts` with the new fixture.
+    - Add a `CHANGELOG.md` entry that names the env var.
+  </requirements>
+  <acceptance_criteria>
+    - WHEN `PROMPT_IMPROVER_REQUIRE_TYPECHECK` is unset and the spec has no typecheck step, `validate-prompt.sh` SHALL exit 0 and print a warning that mentions typecheck.
+    - WHEN `PROMPT_IMPROVER_REQUIRE_TYPECHECK=1` and the spec has no typecheck step, `validate-prompt.sh` SHALL exit 1.
+    - WHEN validating `examples/fixtures/valid-prompt.xml`, the validator SHALL exit 0, and `invalid-prompt.xml` SHALL still exit 1.
+    - The MCP `validate` output for the new fixture SHALL match the bash output with the variable unset.
+  </acceptance_criteria>
+  <verification>
+    - `cd skills/prompt-improver && bash scripts/validate-prompt.sh examples/fixtures/valid-prompt.xml; echo $?`, which prints 0
+    - `bash scripts/validate-prompt.sh examples/fixtures/invalid-prompt.xml; echo $?`, which prints 1
+    - `bash scripts/validate-prompt.sh examples/fixtures/no-typecheck-prompt.xml; echo $?`, which prints 0 with a warning
+    - `PROMPT_IMPROVER_REQUIRE_TYPECHECK=1 bash scripts/validate-prompt.sh examples/fixtures/no-typecheck-prompt.xml; echo $?`, which prints 1
+    - `cd mcp && npm ci && npm run typecheck && npm test`, which exits 0
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential. Task 1 first, because smoke runs in task 2 depend on backend resolution working.</strategy>
+  <constraints>
+    - Do not loosen other validator rules (`<task>`, per-task `<verification>`, `<check>` re-read) while softening typecheck.
+    - Keep `ASK_THRESHOLD` and the open-questions warning untouched.
+    - Tests check correctness. Implement the general logic, and do not delete, skip or loosen existing assertions to get a pass. If a test is wrong, report it instead of changing it.
+    - Do not add a stub generator, CLI flags or a manual-assembly fallback. Smoke tests already use offline stub CLIs.
+  </constraints>
+  <out-of-scope>
+    - Changes to backend resolution order, the model cascade, or the fast path.
+    - Adding typecheck detection to `gather-context.sh`.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    The MCP port may be unable to match the bash output without an env-var concept. If so, name the mismatch once, keep the bash behaviour as specified, and continue. Do not invent an MCP request parameter.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read every changed file under `skills/prompt-improver/scripts/`, `skills/prompt-improver/examples/fixtures/`, `mcp/src/` and `mcp/test/`, and `CHANGELOG.md`.
+  - No typecheck applies to the shell skill. Rely on `bash -n` (smoke group `[1/8]`), and run the `mcp/` TypeScript typecheck.
+  - Run `bash tests/smoke-test.sh` and `cd mcp && npm run typecheck && npm test`.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, and how to show it fails.
+  - Report each requirement as done, partial or skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

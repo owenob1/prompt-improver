@@ -1,0 +1,94 @@
+<context>
+  <project>Cloudflare Worker in TypeScript (`mcp/`) that serves the prompt-improver skill's rules over MCP and serves the Astro info page (`site/`) at `/`. The server is stateless and calls no model. The rest of the repo is a pure-Bash Agent Skill.</project>
+  <scope>`mcp/src/app.ts` is the most likely entry point to change. Other files: the worker's wrangler config in `mcp/`, a new test under `mcp/test/`, and `CHANGELOG.md`.</scope>
+  <conventions>
+    - CI job `mcp` runs `cd mcp && npm ci && npm run typecheck && npm test`. The full suite is `bash tests/smoke-test.sh`.
+    - `mcp/src/generated/pack.ts` is generated and gitignored. Do not edit it.
+    - Update `CHANGELOG.md` for user-facing changes.
+  </conventions>
+  <current-behavior>The public API has no request limit per caller.</current-behavior>
+  <desired-behavior>Each API key gets at most 100 requests per minute. A request over that limit gets HTTP 429 with a `Retry-After` header.</desired-behavior>
+</context>
+
+<done>The 101st request within 60 seconds with one API key gets 429 with a numeric `Retry-After` header, other keys and `/` are unaffected, and `npm run typecheck`, `npm test` and `bash tests/smoke-test.sh` all exit 0.</done>
+
+<assumptions>
+  <assumption status="confirmed">Limit is 100 requests per minute per API key, and an over-limit request gets 429 with Retry-After (source: the request)</assumption>
+  <assumption status="ask" category="terminology">What counts as the "API key" for the MCP endpoint, given that the server has no auth today? Likely: an `Authorization: Bearer` value the client already sends, or a new required `X-API-Key` header</assumption>
+  <assumption status="default" category="failure-handling">A request with no key is limited by `CF-Connecting-IP` with the same 100/min budget, not rejected. Reason: rejecting would break existing anonymous MCP clients.</assumption>
+  <assumption status="default" category="scope">The limit applies to API routes (`/mcp` and any other non-page route). It does not apply to the static info page at `/` or its assets. Reason: the request says "public API".</assumption>
+  <assumption status="default" category="ranges">`Retry-After` is the whole number of seconds until the current 60-second window ends, between 1 and 60. If the chosen mechanism cannot report that, send 60. Reason: an upper bound never tells a client to retry too early.</assumption>
+  <assumption status="default" category="failure-handling">If the limiter itself errors, the request is allowed (fail open) and the error is logged. Reason: an outage of the limiter should not take the API down.</assumption>
+</assumptions>
+
+<research>
+  Look up before task 1, from the named source:
+  - The current Workers Rate Limiting binding: its config syntax, allowed `period` values, consistency per location, and how `limit({ key })` reports the result. Source: Cloudflare Workers docs, "Rate Limiting" runtime API.
+  - How to stub that binding in the test runner `mcp/` already uses. Source: the `mcp/package.json` test script, plus the docs for that runner.
+  Explore the codebase:
+  - Read `CLAUDE.md`, then `mcp/src/app.ts` and the wrangler config in `mcp/`. Find where requests are routed and whether any auth header is already read. Stop once the route entry point is known.
+  Record the findings with their source URLs before task 1 starts.
+</research>
+
+<task id="1" name="rate-limit-middleware">
+  <description>Add a per-key limiter in front of the API routes in the worker.</description>
+  <approach>
+    Commit before editing:
+    - Mechanism: the Workers Rate Limiting binding with limit 100 and period 60, keyed by the API key, or by IP when there is no key.
+    - Rejected alternative: a Durable Object counter. It is exact, but it adds state and a migration to a server that is stateless by design. The binding's counting is approximate per location, and the 100/min budget can accept that.
+    - Hash the key with SHA-256 before passing it to the binding. Raw keys do not leave the request.
+  </approach>
+  <acceptance_criteria>
+    - WHEN one key sends its 101st API request within 60 seconds, the worker SHALL respond 429 with a `Retry-After` header holding an integer from 1 to 60.
+    - WHEN a key is under the limit, the worker SHALL pass the request to the existing handler unchanged.
+    - WHEN key A is over the limit, the worker SHALL still serve key B.
+    - WHEN `/` or a site asset is requested, the worker SHALL not call the limiter.
+    - IF the limiter throws, THEN the worker SHALL serve the request.
+  </acceptance_criteria>
+  <verification>
+    - `cd mcp && npm run typecheck` exits 0
+    - `cd mcp && npm test` exits 0, including a new test in `mcp/test/` that covers each acceptance criterion with a stubbed binding
+  </verification>
+</task>
+
+<task id="2" name="changelog" depends-on="1">
+  <description>Add a `CHANGELOG.md` entry. It names the limit, the 429 response with `Retry-After`, and how the key is identified.</description>
+  <verification>
+    - `grep -n "429" CHANGELOG.md` shows the new entry
+    - `bash tests/smoke-test.sh` exits 0
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: research, then task 1, then task 2.</strategy>
+  <constraints>
+    - Keep the 429 body in the same error shape the worker already returns. MCP clients parse it.
+    - Do not count requests in module-level memory. Worker isolates do not share it, so the limit would not hold.
+    - Do not edit `mcp/src/generated/pack.ts`, `mcp/src/validate.ts` or `mcp/src/assemble.ts`. They are tied to the Bash scripts and have drift tests.
+    - Tests check correctness. Implement the general logic, and do not delete, skip or loosen existing assertions to get a pass. If a test is wrong, report it instead of changing it.
+  </constraints>
+  <out-of-scope>
+    - Issuing or storing API keys, and limits per plan or per tier
+    - Rate limiting the Bash skill scripts
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, deploying, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If the Rate Limiting binding is unavailable for this account or cannot express 100 per 60 seconds, name that once. Continue with the key extraction, the 429 response and the tests behind a limiter interface. Do not switch to an in-memory counter.
+  </escape>
+</execution>
+
+<check>
+  - Re-read every changed file and confirm there are no placeholders or stubbed limiter paths.
+  - Run `cd mcp && npm run typecheck && npm test` and `bash tests/smoke-test.sh`.
+  - Review the diff for merge-blocking problems only: file, line, why it is wrong, and how to show it fails. Look especially for a limiter that reaches `/`, or for raw keys sent to the binding or written to logs.
+  - Report done / partial / skipped for each acceptance criterion.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

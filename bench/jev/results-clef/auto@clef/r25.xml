@@ -1,0 +1,73 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill under `skills/prompt-improver/`, plus `mcp/` (TypeScript Cloudflare Worker that calls no model) and `site/`. The skill rewrites requests by shelling out headlessly to a separate generator CLI (`claude`, `codex`, `grok`, `gemini`, …).</project>
+  <scope>Read-only explanation of backend/model resolution and failure handling in `skills/prompt-improver/scripts/generate-prompt.sh`, `skills/prompt-improver/scripts/lib/settings.sh` and `skills/prompt-improver/config/runtime-defaults.json`. No code changes.</scope>
+  <conventions>
+    - Per CLAUDE.md: on failure the loop walks a model cascade on the current CLI (every shipped chain starts with the requested id). An account-level limit, as opposed to a retryable one, skips the rest of that CLI and moves to the next `preferred_backends` entry on PATH.
+    - A fallback CLI gets its own default model via `_model_for_backend`, never another family's id.
+    - Limit classification reads stdout and stderr, and limit messages can arrive with exit 0, so output is sniffed even on success. The classifiers are `is_account_limit_failure`, `is_model_retryable_failure` and `is_rate_limit_message_only` in `lib/settings.sh`, driven by the `limit_detection` table in `runtime-defaults.json`, with Bash fallbacks when jq is absent.
+    - Exit 3 with stdout beginning `HOST_BOUNCE:RATE_LIMITED` means the host agent must finish the request in-session.
+  </conventions>
+</context>
+
+<done>A written explanation, with file:line citations, traces what `generate-prompt.sh` does from the moment the `claude` backend prints a weekly-limit message to the final exit code, and names whether the current patterns classify that message as an account-level limit.</done>
+
+<assumptions>
+  <assumption status="confirmed">The question is about the skill's orchestrator (`generate-prompt.sh`), not the MCP server, which calls no model. (source: CLAUDE.md)</assumption>
+  <assumption status="default" category="terminology">"Weekly limit" means the usage-cap message the Claude CLI prints when the account's weekly quota is exhausted. Reason: that is the only weekly limit a headless `claude` call can hit. The exact wording is not in context, so the answer checks it against the `limit_detection` patterns rather than assuming a match.</assumption>
+  <assumption status="default" category="scope">Explain default settings (`backend: auto`, shipped `preferred_backends` and chains). Then note in one line each how `--model`, `settings.backend` and `backend_invocation: commands` change the path. Reason: the defaults are what most users run.</assumption>
+  <assumption status="default" category="output format">Answer as a numbered trace of steps plus a short table of outcomes: a fallback CLI is on PATH, none is, and the message arrives with exit 0. Reason: the question asks "how does it work", which a sequence answers best.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase in this order, and stop once each step below has a citation:
+  - CLAUDE.md "Backend/model resolution" and "Conventions and traps" (already summarised above; reread only to confirm).
+  - `skills/prompt-improver/config/runtime-defaults.json`: the `limit_detection`, `model_fallback_chains`, `cascade_scan_order` and `preferred_backends`/default-model keys.
+  - `skills/prompt-improver/scripts/lib/settings.sh`: the three classifier functions, `get_model_fallback_chain`, and their no-jq fallbacks.
+  - `skills/prompt-improver/scripts/generate-prompt.sh`: the retry/cascade loop, `_model_for_backend`, and where `HOST_BOUNCE:RATE_LIMITED` is emitted.
+  - `skills/prompt-improver/scripts/backends/claude.sh` and `lib/backend-common.sh`: how stdout and stderr and the exit code reach the classifier.
+  - Smoke groups [19]–[24] in `skills/prompt-improver/scripts/smoke-test.sh`: the existing account-limit case (`STUB_MODE`, `STUB_LIMIT_MODELS`). It serves as executable evidence.
+</research>
+
+<task id="1" name="trace-weekly-limit-path">
+  <description>Explain, step by step and with citations, what happens when the `claude` generator hits a weekly limit.</description>
+  <requirements>
+    - Classification: quote the `limit_detection` patterns, and state whether a weekly-limit message is account-level or retryable. If no pattern obviously covers "weekly", say so plainly and show what the message would fall through to.
+    - Cascade: show whether the remaining models in Claude's chain are tried or skipped after an account-level hit. Quote the shipped Claude chain.
+    - Cross-CLI fallback: show the next `preferred_backends` entry on PATH, and confirm it runs with its own default model from `_model_for_backend`.
+    - Terminal outcomes: cover the exit code and stdout prefix when every candidate is exhausted (expected `3` / `HOST_BOUNCE:RATE_LIMITED`; confirm in code). Include the exit-0-with-limit-text case.
+    - Note the jq-absent path if it behaves differently.
+  </requirements>
+  <verification>
+    - `grep -n "is_account_limit_failure\|is_model_retryable_failure\|is_rate_limit_message_only" skills/prompt-improver/scripts/lib/settings.sh skills/prompt-improver/scripts/generate-prompt.sh` returns the definitions and call sites you cite.
+    - `grep -n "HOST_BOUNCE:RATE_LIMITED\|_model_for_backend" skills/prompt-improver/scripts/generate-prompt.sh` returns lines matching your citations.
+    - `jq '.limit_detection, .model_fallback_chains' skills/prompt-improver/config/runtime-defaults.json` prints the patterns and chains you quoted.
+    - Optional evidence: `bash skills/prompt-improver/scripts/smoke-test.sh` exits 0. Cite the group that exercises the account-limit fallback.
+  </verification>
+</task>
+
+<execution>
+  <constraints>
+    - This is read-only. Do not edit any file, including CHANGELOG.md or the limit patterns, even if you find a gap. Report the gap under Found instead.
+    - Cite `file:line` for every claim about behaviour. CLAUDE.md is a summary and can lag the code, so where the two disagree, the code wins and the disagreement goes under Found.
+    - Do not say a weekly-limit message is recognised unless a quoted pattern matches it.
+  </constraints>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If the code contradicts the documented behaviour, or the weekly-limit wording cannot be confirmed from the repo, name it once and finish the rest of the trace. Do not patch code to make the explanation true.
+  </escape>
+</execution>
+
+<check>
+  - Confirm no files were changed: `git status --porcelain` is empty.
+  - Re-check that every file:line citation points at the line described.
+  - Answer each requirement in task 1: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed: none
+    Found:
+    Unconfirmed: (include the exact weekly-limit wording if it was not verified, and where you looked)
+</check>

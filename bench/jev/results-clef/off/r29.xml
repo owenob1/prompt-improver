@@ -1,0 +1,106 @@
+<context>
+  <project>prompt-improver: a Bash Agent Skill, plus `mcp/` (TypeScript Cloudflare Worker) and `site/` (Astro + shadcn/ui info page that the worker serves at `/`). Source: CLAUDE.md.</project>
+  <scope>The dark-mode colour tokens for the primary button in `site/`. The exact files are found in research.</scope>
+  <conventions>shadcn/ui themes components through CSS custom properties (`--primary`, `--primary-foreground`) with a `.dark` override block. Change user-facing behaviour, then record it in `CHANGELOG.md` (CLAUDE.md).</conventions>
+  <current-behavior>In dark mode, the primary button's label does not contrast enough with its background.</current-behavior>
+  <desired-behavior>In dark mode, the primary button's label and background meet WCAG 2.2 AA contrast. Light mode stays unchanged.</desired-behavior>
+</context>
+
+<done>In dark mode, the primary button's label has at least 4.5:1 contrast against its background in the default and hover states, the site builds, and light-mode token values are byte-identical to before.</done>
+
+<assumptions>
+  <assumption status="confirmed">"Primary button" means the shadcn/ui primary (default variant) button on the `site/` info page. (source: CLAUDE.md, which names `site/` as the only UI in the repo)</assumption>
+  <assumption status="default" category="threshold">Target WCAG 2.2 AA: label against background at least 4.5:1, and button background against page background at least 3:1. Reason: AA is the usual bar, and the 4.5:1 text ratio is the one this request is about.</assumption>
+  <assumption status="default" category="scope">Fix this through the `.dark` theme tokens, and leave light mode and other variants alone unless they share the same token. Reason: the request names dark mode and the primary button only.</assumption>
+  <assumption status="default" category="states">Check the default, hover (`bg-primary/90` or equivalent) and focus-visible states. Reason: hover opacity can push a ratio that just passes below the threshold.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase, in this order, and stop once the files are known:
+  - Read `CLAUDE.md` and `AGENTS.md`, which are already in context.
+  - Read `site/package.json` for the build and typecheck scripts, and `site/components.json` if it exists, to find the CSS file and the component path.
+  - Find the global stylesheet that defines `--primary` and `--primary-foreground` under `.dark`, and the Button component that uses them.
+  Record the current dark values of `--primary`, `--primary-foreground` and `--background`, plus the measured ratios, before task 1 starts.
+</research>
+
+<task id="1" name="fix-dark-primary-contrast">
+  <description>Change the dark-mode primary tokens so the primary button's label meets AA contrast in every interactive state.</description>
+
+  <approach>
+    Commit before editing:
+    - Change `--primary` and/or `--primary-foreground` in the `.dark` block. Do not override classes inside the Button component, which would leave every other primary-token consumer (links, rings, badges) still failing.
+    - Keep the existing colour format (oklch or hsl) and stay close to the current hue, so the brand colour still reads as the same colour.
+  </approach>
+
+  <examples>
+    <example>
+      <input>Dark `--primary` is a mid-lightness blue, and `--primary-foreground` is near-white, giving a ratio of about 3:1.</input>
+      <output>Darken `--primary` until near-white text reaches at least 4.5:1, then confirm the button still reaches at least 3:1 against the dark page background.</output>
+      <reasoning>Both constraints apply. Darkening the fill helps the text but can make the button blend into the page, so check both ratios.</reasoning>
+    </example>
+    <example>
+      <input>Dark `--primary` is near-white, and `--primary-foreground` is mid-grey.</input>
+      <output>Darken `--primary-foreground` toward the background colour. Leave `--primary` alone.</output>
+      <reasoning>The fill already stands out from the page, so the label is the weak side. Change the token that fails, not both.</reasoning>
+    </example>
+    <example>
+      <input>The default state passes at 4.6:1, but hover uses `bg-primary/90` over the dark page, which drops the ratio to 4.2:1.</input>
+      <output>Adjust the token so the composited hover colour also reaches at least 4.5:1.</output>
+      <reasoning>A user sees the hover state, so it must pass too. Compute that state's ratio from the alpha-blended colour.</reasoning>
+    </example>
+  </examples>
+
+  <acceptance_criteria>
+    - WHEN the page renders with the `.dark` class, the primary button label SHALL measure at least 4.5:1 against the button background in the default, hover and focus-visible states.
+    - WHEN the page renders with the `.dark` class, the primary button background SHALL measure at least 3:1 against the page `--background`.
+    - The light-mode (`:root`) token values SHALL be unchanged in the diff.
+  </acceptance_criteria>
+
+  <verification>
+    - Run a small Node script (kept outside `site/` or deleted afterwards) that converts the old and new token values to sRGB, blends the hover alpha, and prints WCAG ratios. Confirm every printed ratio meets its threshold.
+    - Run `git diff` on the stylesheet and confirm that only lines inside the `.dark` block changed.
+    - Run the site build script found in `site/package.json` and confirm it exits 0. Run its typecheck script too, if it has one.
+    - Use Playwright to screenshot the page in dark mode at 375px and 1280px, before and after the change, with the primary button hovered once. Inspect the screenshots.
+  </verification>
+</task>
+
+<task id="2" name="changelog" depends-on="1">
+  <description>Add one user-facing line to `CHANGELOG.md` about the dark-mode primary button contrast fix.</description>
+  <verification>
+    - Run `git diff CHANGELOG.md` and confirm there is exactly one new entry under the unreleased/top section.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: research, then task 1, then task 2.</strategy>
+  <constraints>
+    - Leave `mcp/`, `skills/` and the Bash scripts untouched. This is a `site/` styling fix only.
+    - Do not add a contrast or colour dependency to `site/package.json`. Compute ratios in a throwaway script.
+    - If a token is shared with other dark-mode elements, check that those elements still pass at least 3:1, and list them in Found.
+    - Tests check correctness: do not delete, skip or loosen any existing assertion to get a pass.
+  </constraints>
+  <out-of-scope>
+    - Redesigning the palette, changing light mode, or restyling secondary, outline or destructive variants.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If no hue-preserving value can meet both 4.5:1 for the label and 3:1 against the page, name the conflict once. Ship the value that meets 4.5:1 for the label, report the remaining ratio, and do not invent a workaround such as adding borders or shadows.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read the changed stylesheet and `CHANGELOG.md`.
+  - Re-run the contrast script and the site build.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails.
+  - Report status for each acceptance criterion as done, partial or skipped, with the before and after ratios.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

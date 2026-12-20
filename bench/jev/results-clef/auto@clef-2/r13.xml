@@ -1,0 +1,109 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill under skills/prompt-improver/, plus mcp/ (TypeScript Cloudflare Worker serving the skill over MCP) and site/ (Astro + shadcn/ui info page). No payment code is named in the project context.</project>
+  <scope>The "payment client" named in the request and the retry logic inside it, plus a new reusable retry helper next to it. The location is not known from context; finding it is the first step.</scope>
+  <conventions>
+    - From CLAUDE.md: Bash scripts support Bash 3.2. Do not use mapfile, ${var,,}, or unguarded empty-array expansion under set -u. Use printf '%s\n' instead of echo for user text, and grep … &lt;&lt;&lt;"$VAR" instead of echo | grep.
+    - From CLAUDE.md: shared Bash helpers live in lib/ (for example lib/backend-common.sh). lib/ files must not assign SCRIPT_DIR.
+    - From CLAUDE.md: mcp/src/validate.ts and mcp/src/assemble.ts are line-for-line ports of skill scripts. Do not restructure them as part of this change.
+    - Update CHANGELOG.md for user-facing changes.
+  </conventions>
+  <current-behavior>Retry logic (attempt count, backoff or delay, which failures are retried) is written inline in the payment client.</current-behavior>
+  <desired-behavior>The retry logic lives in one reusable helper. The payment client calls that helper. Retry behaviour is unchanged: the same attempts, delays, retryable conditions, final error and exit codes.</desired-behavior>
+</context>
+
+<done>The payment client calls a new retry helper that holds the extracted logic, the client file has no inline retry loop left, and every test and typecheck command that passed before the change still passes.</done>
+
+<assumptions>
+  <assumption status="confirmed">The change extracts logic and does not rename it. Behaviour stays identical. (source: the request)</assumption>
+  <assumption status="ask" category="scope">The project context shows no payment client in this repository (skill scripts, mcp/, site/). Which file or package is the payment client? Likely answers: a file under mcp/src/ that the context did not list, or a different repository.</assumption>
+  <assumption status="default" category="output format">The helper's signature is generic: it takes the operation, max attempts, a delay or backoff policy, and an is-retryable predicate. Defaults equal the client's current values. Reason: "reusable" means nothing in the helper is specific to payments.</assumption>
+  <assumption status="default" category="scope">The helper goes in the same language and package as the client, in the existing shared-helper location: lib/ for Bash, or a sibling utility module for TypeScript. Reason: the helper should not need a new dependency or build step.</assumption>
+  <assumption status="default" category="failure handling">After the final failed attempt, the helper rethrows or returns the last error unchanged, exactly as the client does now. Reason: callers may branch on that error.</assumption>
+  <assumption status="default" category="scope">Other retry loops elsewhere in the repo are not migrated to the helper. List them in the report instead. Reason: the request names only the payment client.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase, cheapest search first:
+  - Read CLAUDE.md and AGENTS.md (already summarised above).
+  - Run one batch of targeted searches: `git grep -nI -i -e payment -e retry -e backoff`, then stop once the client file and its tests are known.
+  - Read the client's retry code in full. Record the attempt count, delay formula, retryable conditions, logging, and the final error or exit code. This record is the behaviour contract the helper must keep.
+</research>
+
+<task id="1" name="locate-and-baseline">
+  <description>Find the payment client and its retry code, then record a baseline before any edit.</description>
+  <requirements>
+    - Name the client file, the line range of the retry logic, and every test that covers it.
+    - Write down the retry contract: attempts, delays, retryable conditions, and the final outcome.
+    - Run the baseline commands and save which checks pass and which fail.
+  </requirements>
+  <verification>
+    - `bash tests/smoke-test.sh`: record the result.
+    - If the client is under mcp/: `cd mcp &amp;&amp; npm run typecheck &amp;&amp; npm test`, and record the result.
+  </verification>
+  <risk_level>low</risk_level>
+</task>
+
+<task id="2" name="extract-retry-helper" depends-on="1">
+  <description>Move the retry logic into a reusable helper and make the payment client call it.</description>
+  <approach>
+    Commit before editing:
+    - Use a single generic helper function with injected policy (attempts, delay, predicate). Do not use a payment-specific wrapper or a class hierarchy, because a payment-specific wrapper is not reusable.
+    - Move the logic as-is and change only what parameterisation requires. Rewriting the backoff would risk changing behaviour.
+  </approach>
+  <requirements>
+    - The helper contains no payment-specific names, URLs, or error types. Those are passed in by the client.
+    - The client keeps its public interface: the same function names, arguments, and return values.
+    - No copy of the retry loop remains in the client.
+    - Add unit tests for the helper in the existing test location for that package (TypeScript), or add a smoke-test case (Bash). Cover: success on the first try, success after N-1 failures, exhaustion returning the original last error, and a non-retryable error not being retried.
+  </requirements>
+  <acceptance_criteria>
+    - WHEN the operation succeeds on attempt k (k ≤ max attempts), the helper SHALL return its result after exactly k calls.
+    - WHEN every attempt fails with a retryable error, the helper SHALL make exactly max-attempts calls and surface the last error unchanged.
+    - IF an error fails the is-retryable predicate, THEN the helper SHALL surface it after 1 call.
+    - The payment client SHALL produce the same results, errors, and exit codes as the baseline for every existing test.
+  </acceptance_criteria>
+  <verification>
+    - `git grep -nI` on the client file shows no retry loop and shows a call to the helper.
+    - `bash tests/smoke-test.sh` matches or beats the task 1 baseline.
+    - For mcp/: `cd mcp &amp;&amp; npm run typecheck &amp;&amp; npm test` passes, including the new helper tests.
+    - `git status --short` lists only the client, the new helper, its tests, and CHANGELOG.md.
+  </verification>
+  <risk_level>medium</risk_level>
+</task>
+
+<execution>
+  <strategy>Sequential: task 1, then task 2.</strategy>
+  <constraints>
+    - Keep retry semantics byte-for-byte: the same delays, attempt counts, and retryable conditions. Payment calls are not always idempotent, so retrying more often or retrying different errors can double-charge.
+    - Do not migrate other retry loops, such as the model cascade in generate-prompt.sh or lib/settings.sh. List them under Found.
+    - Bash helpers must run on Bash 3.2 and must not assign SCRIPT_DIR.
+    - Tests check correctness: implement the general logic, and do not delete, skip, or loosen existing assertions to get a pass. If a test is wrong, report it instead of changing it.
+  </constraints>
+  <out-of-scope>
+    - Changing the retry policy, adding jitter, circuit breakers, or idempotency keys.
+    - Refactoring the payment client beyond the extraction.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - If no payment client exists in this repository, stop and ask where it is. Do not pick another retry loop as a substitute.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If keeping identical behaviour conflicts with making the helper generic (for example, the retryable check depends on payment internals), name the conflict once, keep the behaviour by passing a predicate from the client, and continue. Do not invent a workaround.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read every changed file and confirm there are no placeholders, empty functions, or type escapes.
+  - Run `bash tests/smoke-test.sh`. For mcp/, also run `cd mcp &amp;&amp; npm run typecheck &amp;&amp; npm test`. Compare the results with the task 1 baseline.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, and how to show it fails. Fix those and re-run the commands above.
+  - Confirm CHANGELOG.md has an entry if the change is user-facing.
+  - Give each requirement a status: done, partial, or skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

@@ -1,0 +1,104 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill (skills/prompt-improver/), plus mcp/, a stateless TypeScript Cloudflare Worker that serves the skill's rules over MCP, and site/, the Astro + shadcn/ui info page that the Worker serves at /.</project>
+  <scope>Unknown. CLAUDE.md describes no user accounts, login or sessions: the MCP server is stateless and calls no model, and the site is a static info page. The code that logs users out has to be located first, and it may not be in this repository.</scope>
+  <conventions>
+    - mcp/ is generated from the skill. mcp/src/generated/pack.ts is built by mcp/scripts/pack.mjs and is gitignored, so do not hand-edit it.
+    - The MCP server tracks per-handle state, for example `asked` in validate_prompt in mcp/src/server.ts. A handle or token that expires could look like a "logout" to an MCP client.
+    - Update CHANGELOG.md for user-facing changes.
+  </conventions>
+  <current-behavior>Users are logged out at an irregular moment, roughly 5 minutes after they sign in or after they were last active. The request does not say which.</current-behavior>
+  <desired-behavior>A user's session or auth stays valid for its configured lifetime and is renewed while the user is active. No logout happens near the 5-minute mark.</desired-behavior>
+  <error>None supplied.</error>
+</context>
+
+<done>The root cause of the roughly 5-minute logout is identified with file and line evidence and stated in a plan, together with a reproduction and the planned fix. If no auth or session code exists in this repository, the plan says so, cites the evidence, and no files are changed.</done>
+
+<assumptions>
+  <assumption status="confirmed">The symptom is a logout about 5 minutes in, and it appears random. (source: the request)</assumption>
+  <assumption status="confirmed">No login or session feature is documented in this repository. The MCP Worker is stateless, and site/ is an info page. (source: CLAUDE.md)</assumption>
+  <assumption status="ask" category="scope">Which product logs users out: an MCP client connection to the hosted Worker at /mcp, something on the site/ page, or a different application whose code is not in this repository? Likely: an MCP client losing its session or handle, or a different repository.</assumption>
+  <assumption status="ask" category="terminology">What does the user see at the moment of logout, and is the 5 minutes counted from sign-in or from the last activity? Likely: a re-auth prompt or a 401 or 404 on the next tool call, counted from the last activity (an idle timeout).</assumption>
+  <assumption status="default" category="failure-handling">"Randomly" is treated as one fixed timer plus a variable start point, such as a token TTL, an idle timeout, a cache or KV expiry, or a Worker isolate restart dropping in-memory state. It is not treated as nondeterministic code. Reason: timers of about 5 minutes are the usual cause, and this is checked against evidence before any fix.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase in tiers, and stop once the responsible code is found or ruled out:
+  1. Read CLAUDE.md, AGENTS.md, mcp/src/server.ts, and the Worker config under mcp/ (wrangler config, bindings).
+  2. Run one batch of targeted searches with `rg -n -i` across mcp/src and site/src for: session, token, expires, expiry, ttl, maxAge, max-age, Set-Cookie, Mcp-Session-Id, 300, 300000, 5 \* 60. Exclude node_modules and mcp/src/generated.
+  3. Look up, from the named source:
+     - How MCP streamable-HTTP session ids are issued and expired, and how a client should react to a 404 on a stale session. (source: the MCP specification, transports section)
+     - Whether module-level state in a Cloudflare Worker survives between requests, and when an isolate is evicted. (source: the Cloudflare Workers docs on how Workers works and on state)
+     - The session and transport defaults of the MCP SDK version pinned in mcp/package.json. (source: that SDK's release notes or README for the exact version)
+  Record each finding with its file:line or source URL before writing the plan.
+</research>
+
+<task id="1" name="locate-and-reproduce">
+  <description>Find the code path that ends a user's session or auth after about 5 minutes, and reproduce it.</description>
+  <requirements>
+    - Name every expiry or timeout value that is close to 5 minutes, with file:line and the unit, and say which one fires first.
+    - Give a reproduction: the request sequence, the wait time, and the observed response, such as a status code or an error body.
+    - Say whether the trigger is time since creation or time since last use, and why the timing looks random.
+    - If the responsible code is not in this repository, say so, list the searches that came back empty, and stop after task 1.
+  </requirements>
+  <verification>
+    - The `rg -n -i "session|expires|ttl|max-?age|Mcp-Session-Id" mcp/src site/src` output is quoted in the plan.
+    - Each cited file:line is re-read, and the quoted value matches the file.
+  </verification>
+</task>
+
+<task id="2" name="plan-the-fix" depends-on="1">
+  <description>Write the fix plan for the root cause found in task 1. This is plan mode, so no code changes are made.</description>
+  <approach>
+    Commit before editing:
+    - Fix the expiry at its source: renew on activity (sliding expiry), or move state that must survive into durable storage if in-memory state is being lost. Do not raise the timeout to a large number. That hides the defect and leaves the logout in place, only later.
+    - If MCP sessions are the cause, the hosted server keeps its stateless design (per CLAUDE.md). Prefer making the client recover from a stale session over adding server-side session storage.
+  </approach>
+  <acceptance_criteria>
+    - WHEN a client keeps making requests every 60 seconds for 15 minutes, the service SHALL answer every request without an auth or session error (no 401, no 404 for an unknown session).
+    - WHEN a session is idle past its configured lifetime, the service SHALL return the documented expiry response, and the client SHALL be able to start a new session without user action, where the protocol allows it.
+    - IF the Worker isolate restarts, THEN an active user SHALL NOT be logged out.
+  </acceptance_criteria>
+  <requirements>
+    - List the files to change and the delta for each. Do not include line-by-line code.
+    - Add a regression test under mcp/test/ that uses fake timers to advance past 5 minutes while the session stays active.
+    - Add a CHANGELOG.md entry for the fix.
+  </requirements>
+  <verification>
+    - The plan names the regression test and the command that runs it: `cd mcp &amp;&amp; npm ci &amp;&amp; npm run typecheck &amp;&amp; npm test`.
+    - The plan lists `bash tests/smoke-test.sh` as the full-suite gate to run after the fix.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential. Task 2 depends on the root cause found in task 1.</strategy>
+  <constraints>
+    - Plan mode: read, search and propose only. Do not edit files, deploy, or change Worker settings.
+    - Base the root cause on a quoted file:line or a reproduction. Do not plan a fix around a guessed timeout value.
+    - Do not hand-edit mcp/src/generated/pack.ts. It is regenerated by mcp/scripts/pack.mjs.
+    - Tests check correctness. The planned fix must implement the general logic and must not delete, skip or loosen existing assertions to get a pass. If a test is wrong, report it instead of changing it.
+  </constraints>
+  <out-of-scope>
+    - Adding a login system to a repository that does not have one.
+    - Changes to the Bash skill scripts unless task 1 traces the cause there.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If this repository has no code that can log a user out, name that once with the evidence and finish task 1's report. Do not invent a session layer or edit an unrelated timeout to have something to fix.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Confirm no files were changed: `git status --porcelain` prints nothing.
+  - Re-read every file:line cited in the plan, and confirm each quoted value matches the file.
+  - Report a status for each requirement in tasks 1 and 2: done, partial, or skipped.
+  - Report:
+    Blocked on me: the two open questions from assumptions, if they are still unanswered.
+    Changed: none (plan mode).
+    Found: the root cause with file:line, or evidence that it is outside this repository.
+    Unconfirmed: anything not reproduced, and where you looked.
+</check>

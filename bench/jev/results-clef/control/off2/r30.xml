@@ -1,0 +1,126 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill (skills/prompt-improver/), plus mcp/ (TypeScript Cloudflare Worker serving the skill's rules over MCP, stateless, calls no model) and site/ (Astro + shadcn/ui info page served by that Worker at /). CI: GitHub Actions.</project>
+  <scope>Unknown until Phase 1 confirms it. The request assumes an application with password users and server-side sessions. CLAUDE.md describes no user accounts, password store, session store or database in this repository. The MCP server is documented as stateless.</scope>
+  <phase>Phase 1 of 3: Locate the target, research, and design. Phase 2 implements OAuth and the user migration. Phase 3 builds the admin session page and runs the full checks.</phase>
+  <conventions>
+    - Installable skill content lives only under skills/prompt-improver/. Do not duplicate it at the repo root.
+    - mcp/ is generated from the skill (mcp/scripts/pack.mjs). It is never a second copy.
+    - Full suite: `bash tests/smoke-test.sh`. MCP server: `cd mcp && npm ci && npm run typecheck && npm test`.
+    - Update CHANGELOG.md for user-facing changes.
+  </conventions>
+  <desired-behavior>Users sign in with Google or GitHub. Existing password users keep access to their accounts through OAuth. An admin can list and revoke active sessions.</desired-behavior>
+</context>
+
+<done>docs/oauth-migration-plan.md exists and names the target codebase, the current auth and session code with file paths, pinned provider facts with source URLs, the account-linking and migration rules, the admin authorization model, and the Phase 2 and Phase 3 task lists, and no other file changed.</done>
+
+<assumptions>
+  <assumption status="confirmed">The repository holds a Bash skill, a stateless MCP Worker, and a static Astro info page (source: CLAUDE.md).</assumption>
+  <assumption status="ask" category="scope">Which application holds the existing password users and sessions? This repository documents none. Likely: a separate app repository, or a new account system for the mcp/ Worker that does not exist yet.</assumption>
+  <assumption status="ask" category="failure handling">How does a password user move to OAuth? Likely: auto-link when the provider returns a verified email that matches the stored email, or require the user to sign in with their password once and then link a provider.</assumption>
+  <assumption status="default" category="scope">Password login stays available during the migration and is removed in a later, separate change. Reason: removing it now locks out users whose provider email does not match.</assumption>
+  <assumption status="default" category="terminology">"Manage sessions" means list active sessions (user, provider, created, last seen, IP and user agent if stored) and revoke one session or all sessions of a user. Reason: the narrowest reading that a reviewer can widen.</assumption>
+  <assumption status="default" category="atomicity">Only users with an existing admin role reach the admin page. If no role exists, Phase 1 proposes one and does not grant it. Reason: an admin page without authorization exposes every session.</assumption>
+</assumptions>
+
+<research>
+  Look up before task 2, from the named source:
+  - Google OAuth 2.0 / OpenID Connect web-server flow, PKCE support, required scopes, and the `email_verified` claim (source: developers.google.com identity docs).
+  - GitHub OAuth app vs GitHub App for sign-in, the authorization-code flow, and how to read the primary verified email (source: docs.github.com OAuth and REST `/user/emails` docs).
+  - Current guidance on linking accounts by email, and the account-takeover risk of linking on an unverified email (source: OWASP Authentication and Session Management cheat sheets).
+  - If the target is the mcp/ Worker: how a Worker stores sessions (KV, D1 or Durable Objects) and sets secure cookies (source: Cloudflare Workers docs).
+  - Current stable version of any OAuth library already in the target's dependency file (source: npm registry, `npm view <pkg> version`).
+  Explore the codebase in tiers:
+  1. Read CLAUDE.md, AGENTS.md and any nested instruction files.
+  2. One batch of targeted searches, for example `rg -il "password|bcrypt|argon|session|login|oauth" mcp/src site/src`. Stop once the auth code is found or shown absent.
+  Record each pinned version with the date checked and each source URL in the plan.
+</research>
+
+<task id="1" name="locate-auth-target">
+  <description>Establish whether this repository contains password users and sessions, and where.</description>
+  <requirements>
+    - List every file that stores passwords, creates sessions, or checks login, with paths.
+    - If none exist, state that in the plan and record which ask item blocks Phase 2.
+  </requirements>
+  <verification>
+    - Run `rg -il "password|bcrypt|argon|session|login" mcp/src site/src` and paste the result (empty output is a valid finding) into the plan.
+  </verification>
+  <risk_level>low</risk_level>
+</task>
+
+<task id="2" name="write-design-plan" depends-on="1">
+  <description>Write docs/oauth-migration-plan.md covering providers, migration, sessions and the admin page.</description>
+  <requirements>
+    <group name="oauth">
+      - Authorization-code flow with PKCE and a `state` check for both providers.
+      - Client IDs and secrets come from environment or Worker secrets, never from committed files.
+    </group>
+    <group name="migration">
+      - The linking rule, the handling of unverified and mismatched emails, and the treatment of users with no email.
+      - A data migration that is reversible, with a rollback step.
+    </group>
+    <group name="admin">
+      - The admin role check, list and revoke actions, and an audit log entry per revocation.
+    </group>
+    <group name="phases">
+      - Phase 2 and Phase 3 task lists, each task with its verification command.
+    </group>
+  </requirements>
+  <examples>
+    <example>
+      <input>Password user alice@x.com signs in with Google, which returns alice@x.com with email_verified=true.</input>
+      <output>Link Google to the existing account and sign her in.</output>
+      <reasoning>The provider vouches for the address and it matches the stored email, so ownership is shown.</reasoning>
+    </example>
+    <example>
+      <input>Password user bob@x.com signs in with GitHub, whose primary email bob@x.com is unverified.</input>
+      <output>Do not link. Ask for the password once, then link.</output>
+      <reasoning>Linking on an unverified email lets anyone who registers that address take over the account.</reasoning>
+    </example>
+    <example>
+      <input>A new GitHub user with a verified email that matches no account.</input>
+      <output>Create a new account, or refuse sign-up if registration is closed. The plan states which.</output>
+      <reasoning>No existing account is at stake. The deciding question is the sign-up policy, not linking.</reasoning>
+    </example>
+  </examples>
+  <verification>
+    - Run `test -f docs/oauth-migration-plan.md && grep -c "source:" docs/oauth-migration-plan.md` and confirm a count of at least 4.
+    - Run `git status --porcelain` and confirm docs/oauth-migration-plan.md is the only change.
+  </verification>
+  <risk_level>medium</risk_level>
+</task>
+
+<execution>
+  <strategy>Sequential. Task 2 depends on what task 1 finds. Present this phase for review. Generate Phase 2 only from the actual plan.</strategy>
+  <constraints>
+    - Plan mode: write only docs/oauth-migration-plan.md. Do not edit source, config, the skill, or mcp/src.
+    - Do not add auth to the skill scripts or references. The skill is a prompt rewriter and has no users.
+    - Do not invent an existing user table or session store. If task 1 finds none, the plan says so.
+    - Link accounts only on provider-verified email or a fresh password check.
+  </constraints>
+  <out-of-scope>
+    - Writing OAuth, migration or admin code (Phases 2 and 3).
+    - Removing password login.
+    - Providers other than Google and GitHub.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If task 1 shows this repository has no password users or sessions, name that once, finish the plan for the provider flow and admin model, and mark the migration section blocked on the scope question. Do not build a user system to make the request fit.
+  </escape>
+</execution>
+
+<check>
+  - Re-read docs/oauth-migration-plan.md and confirm no placeholders and a source URL beside every researched fact.
+  - Run `git status --porcelain` and confirm no other files changed.
+  - No typecheck or test suite run: this phase writes only a plan document.
+  - Review the diff. List only merge-blocking problems: file, line, why it is wrong, how to show it fails.
+  - Report status for each requirement: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

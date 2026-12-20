@@ -1,0 +1,96 @@
+<context>
+  <project>A pure-Bash Agent Skill (no build step, no package manager, no compiled code), plus `mcp/`, a TypeScript Cloudflare Worker that serves the skill's rules over MCP, and `site/`, the Astro + shadcn/ui info page that worker serves at `/`. It takes a vague coding request and rewrites it into a structured XML spec by shelling out to a *separate* coding CLI (`claude`, `grok`, `codex`, `gemini`, …) headlessly, then hands the result back to the host agent to execute.</project>
+  <scope>
+    - `README.md` (the file to change)
+    - `CHANGELOG.md`
+    - `skills/prompt-improver/assets/library/docs.edit.json` (likely affected; confirm before editing)
+  </scope>
+  <current-behavior>`README.md`: **Turn vague agent prompts into precise, verifiable specs — then run them.**. `README.md` already mentions `install`; read every mention before editing, so the change corrects or extends them instead of duplicating them.</current-behavior>
+  <desired-behavior>`README.md` contains the requested change, and every passage the request does not concern reads exactly as before.</desired-behavior>
+  <conventions>
+    - The plugin skill path is a symlink to the canonical skill folder.
+    - Root `README.md` is for humans.
+  </conventions>
+  <user-request>
+    fix the typo in the README install section
+  </user-request>
+</context>
+
+<done>`README.md` contains the requested change, and every passage the request does not concern reads exactly as before.</done>
+
+<task id="1" name="edit-readme-docs">
+  <description>Edit `README.md` as the request describes, changing only the passages the request concerns.</description>
+
+  <approach>
+    Commit before editing:
+    - Read `README.md` end to end before editing and note its conventions: heading levels, list markers, table layout, code-fence languages, how commands, flags and paths are formatted, and line wrapping.
+    - Before editing, write down the exact paragraphs, list entries or table rows that will change and confirm everything else stays untouched; choose the smallest edit that satisfies the request.
+  </approach>
+
+  <requirements>
+    <group name="content">
+      - Only the wrong spelling, grammar, punctuation or formatting changes; the words around it stay as they are.
+    </group>
+    <group name="style">
+      - New and changed text follows the conventions noted in `README.md`: heading levels, list markers, code-fence languages, capitalisation of names and line wrapping.
+      - Commands, flags, file paths, setting names and identifiers are spelled exactly as the project spells them and formatted the way `README.md` formats them elsewhere.
+    </group>
+    <group name="scope">
+      - Only `README.md` changes, plus the companion file listed below if it applies; no source, configuration or test file is edited.
+    </group>
+  </requirements>
+
+  <verification>
+    - `git diff --name-only` lists `README.md` and no source, configuration or test file; a changelog entry, if one was added, is the only other file.
+    - `git diff --check -- README.md` prints nothing.
+    - `git diff -U0 -- README.md` shows hunks only in the passages written down before editing; each hunk is named in the final report.
+  </verification>
+</task>
+
+<task id="2" name="regression-coverage-and-changelog" depends-on="1">
+  <description>Record the change where the project keeps its tests and history.</description>
+  <requirements>
+    - In `CHANGELOG.md`: Add an entry for the documentation change only if earlier entries record documentation changes; otherwise leave it untouched.
+  </requirements>
+  <verification>
+    - `bash tests/smoke-test.sh` passes.
+    - `git diff --name-only` lists `CHANGELOG.md`.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: task 2 depends on task 1.</strategy>
+  <constraints>
+    - Do not change code, configuration or defaults to make them match the documentation.
+    - Document only behaviour that exists in the project today; do not describe planned, proposed or unreleased features.
+    - Keep the exact text of every heading the request does not ask to rename, so existing links to it keep working.
+  </constraints>
+  <out-of-scope>
+    - Rewording, restyling or reorganising passages of `README.md` that the request does not mention.
+    - Other errors noticed while editing; list them in the final report instead of fixing them.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If the source code or the command's own output contradicts what the request says the documentation should state, stop and report both, with the file and line, instead of choosing one.
+    If `README.md` states that it is generated from another file, stop and name that file instead of editing the generated output.
+    If the request is ambiguous about which passage to change, or the change would need edits outside documentation, stop and ask rather than guessing.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read `README.md` from the heading above the change to the end of the changed passage and confirm it reads correctly in context, heading levels and list numbering still line up, and every hunk in `git diff` belongs to the requested change.
+  - Re-read every changed file and confirm each project rule listed under conventions still holds.
+  - Run `bash tests/smoke-test.sh` and confirm it passes.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails. Fix those and re-run the commands above.
+  - Compare the result against every point in the user request; report done / partial / skipped for each requirement.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

@@ -45,11 +45,18 @@ TMP_RAW=""
 TMP_OUT=""
 TMP_ERR=""
 TMP_BODY=""
+TMP_HINTS=""
+TMP_CTX2=""
+FAST_GAPFILL=""
+FAST_GROUNDING=""
+_FAST_GAPFILL_FILE=""
 
 _cleanup() {
   local rc=$?
   rm -f ${TMP_PROMPT:+"$TMP_PROMPT"} ${TMP_CTX:+"$TMP_CTX"} ${TMP_RAW:+"$TMP_RAW"} \
-    ${TMP_OUT:+"$TMP_OUT"} ${TMP_ERR:+"$TMP_ERR"} ${TMP_BODY:+"$TMP_BODY"}
+    ${TMP_OUT:+"$TMP_OUT"} ${TMP_ERR:+"$TMP_ERR"} ${TMP_BODY:+"$TMP_BODY"} ${TMP_HINTS:+"$TMP_HINTS"} \
+    ${TMP_CTX2:+"$TMP_CTX2"} ${FAST_GROUNDING:+"$FAST_GROUNDING"} \
+    ${_FAST_GAPFILL_FILE:+"$_FAST_GAPFILL_FILE" "$_FAST_GAPFILL_FILE.skeleton.xml"}
   # Keep the exit-code contract: unexpected failures (126 E2BIG, 127, 141 SIGPIPE,
   # jq errors, …) become 2. Ctrl-C stays 130.
   case "$rc" in
@@ -207,27 +214,76 @@ TMP_OUT=$(mktemp -t pi-be-out.XXXXXX)
 TMP_ERR=$(mktemp -t pi-be-err.XXXXXX)
 printf '%s\n' "$RAW_INPUT" >"$TMP_RAW"
 
-# Deterministic context: shell gather-context only (no headless AI search/grep/glob).
-CONTEXT_MODE="${CONTEXT_MODE:-deterministic}"
-if [ "$CONTEXT_MODE" = "off" ] || [ "$CONTEXT_MODE" = "none" ]; then
-  echo "Context gathering disabled (generation.context_mode=off)." >&2
-  unset PROMPT_IMPROVER_PROJECT_CONTEXT_FILE || true
-else
-  if [ "$CONTEXT_MODE" != "deterministic" ] && [ "$CONTEXT_MODE" != "on" ]; then
-    echo "WARNING: generation.context_mode=$CONTEXT_MODE — still pre-gathering; agent search remains forbidden by default." >&2
-  fi
-  TMP_CTX=$(mktemp -t prompt-improver-ctx.XXXXXX)
-  _ctx_rc=0
-  bash "$SCRIPT_DIR/gather-context.sh" "$CWD" >"$TMP_CTX" 2>/dev/null </dev/null || _ctx_rc=$?
-  if [ "$_ctx_rc" -ne 0 ] || [ ! -s "$TMP_CTX" ]; then
-    echo "WARNING: deterministic gather-context produced little/no output (rc=$_ctx_rc)." >&2
-    [ -s "$TMP_CTX" ] || echo "(no project context gathered)" >"$TMP_CTX"
+GENERATED=""
+_generation_ok=false
+TRIED_ATTEMPTS=""
+LAST_FAILURE_KIND="error"   # rate_limit | error
+FAST_TIER=""
+
+# --- EXPERIMENTAL Jev fast path (settings fast_path.mode; default off) ---
+# compile/pipeline.sh, via fast-path.sh. Tier A serves a spec compiled from the
+# reviewed library with no LLM. Tier B returns a compiled skeleton whose gap
+# sections a fast model writes below. Tier C returns repo facts for the full
+# generation prompt plus a model tier. Any failure falls through unchanged.
+if [ "${FAST_PATH_MODE:-off}" != "off" ] && [ -z "$CUSTOM_COMMAND" ]; then
+  TMP_HINTS=$(mktemp -t prompt-improver-hints.XXXXXX)
+  _fp_rc=0
+  bash "$SCRIPT_DIR/fast-path.sh" "$FAST_PATH_MODE" "$TMP_RAW" "$CWD" "$TMP_HINTS" \
+    >"$TMP_OUT" 2>"$TMP_ERR" </dev/null || _fp_rc=$?
+  [ -s "$TMP_ERR" ] && cat "$TMP_ERR" >&2
+  if [ "$_fp_rc" -eq 0 ] && [ -s "$TMP_OUT" ]; then
+    GENERATED=$(cat "$TMP_OUT")
+    _generation_ok=true
+    TRIED_ATTEMPTS="fast-path"
   else
-    echo "Gathered deterministic project context ($(wc -c <"$TMP_CTX" | tr -d ' ') bytes)." >&2
+    while IFS='=' read -r _hk _hv; do
+      case "$_hk" in
+        FAST_TIER) FAST_TIER="$_hv" ;;
+        FAST_GAPFILL) [ -f "$_hv" ] && FAST_GAPFILL="$_hv" && _FAST_GAPFILL_FILE="$_hv" ;;
+        FAST_GROUNDING) [ -f "$_hv" ] && FAST_GROUNDING="$_hv" ;;
+      esac
+    done <"$TMP_HINTS"
   fi
-  export PROMPT_IMPROVER_PROJECT_CONTEXT_FILE="$TMP_CTX"
 fi
 
+# Deterministic context (shell gather-context only; no headless AI search/grep/glob).
+# Skipped when the fast path already served the request.
+if [ "$_generation_ok" != true ]; then
+  CONTEXT_MODE="${CONTEXT_MODE:-deterministic}"
+  if [ "$CONTEXT_MODE" = "off" ] || [ "$CONTEXT_MODE" = "none" ]; then
+    echo "Context gathering disabled (generation.context_mode=off)." >&2
+    unset PROMPT_IMPROVER_PROJECT_CONTEXT_FILE || true
+  else
+    if [ "$CONTEXT_MODE" != "deterministic" ] && [ "$CONTEXT_MODE" != "on" ]; then
+      echo "WARNING: generation.context_mode=$CONTEXT_MODE — still pre-gathering; agent search remains forbidden by default." >&2
+    fi
+    TMP_CTX=$(mktemp -t prompt-improver-ctx.XXXXXX)
+    _ctx_rc=0
+    bash "$SCRIPT_DIR/gather-context.sh" "$CWD" >"$TMP_CTX" 2>/dev/null </dev/null || _ctx_rc=$?
+    if [ "$_ctx_rc" -ne 0 ] || [ ! -s "$TMP_CTX" ]; then
+      echo "WARNING: deterministic gather-context produced little/no output (rc=$_ctx_rc)." >&2
+      [ -s "$TMP_CTX" ] || echo "(no project context gathered)" >"$TMP_CTX"
+    else
+      echo "Gathered deterministic project context ($(wc -c <"$TMP_CTX" | tr -d ' ') bytes)." >&2
+    fi
+    export PROMPT_IMPROVER_PROJECT_CONTEXT_FILE="$TMP_CTX"
+  fi
+fi
+
+# Tier C: the facts Jev selected sit next to the deterministic context.
+if [ -n "$FAST_GROUNDING" ]; then
+  TMP_CTX2=$(mktemp -t prompt-improver-ctx2.XXXXXX)
+  {
+    if [ -n "${PROMPT_IMPROVER_PROJECT_CONTEXT_FILE:-}" ] && [ -f "$PROMPT_IMPROVER_PROJECT_CONTEXT_FILE" ]; then
+      cat "$PROMPT_IMPROVER_PROJECT_CONTEXT_FILE"
+      echo ""
+    fi
+    cat "$FAST_GROUNDING"
+  } >"$TMP_CTX2"
+  export PROMPT_IMPROVER_PROJECT_CONTEXT_FILE="$TMP_CTX2"
+fi
+
+_pi_build_full_prompt() {
 {
   printf 'You are running in mode: %s\n' "$MODE"
   printf 'Working directory context: %s\n\n' "$CWD"
@@ -256,14 +312,21 @@ fi
     bash "$SCRIPT_DIR/assemble-generation-prompt.sh" --raw-input-file "$TMP_RAW" "${PROMPT_IMPROVER_PROJECT_CONTEXT_FILE:-}"
   fi
 } > "$TMP_PROMPT"
+}
 
-GENERATED=""
-_generation_ok=false
-TRIED_ATTEMPTS=""
-LAST_FAILURE_KIND="error"   # rate_limit | error
+if [ "$_generation_ok" != true ]; then
+  # Tier B: the LLM writes only the sections the compiled skeleton could not fill.
+  if [ -n "$FAST_GAPFILL" ] && bash "$SCRIPT_DIR/compile/gapfill.sh" prompt "$FAST_GAPFILL" >"$TMP_PROMPT" 2>/dev/null \
+    && [ -s "$TMP_PROMPT" ]; then
+    echo "fast-path: tier B prompt is $(wc -c <"$TMP_PROMPT" | tr -d ' ') bytes; the LLM writes only the gap sections." >&2
+  else
+    FAST_GAPFILL=""
+    _pi_build_full_prompt
+  fi
+fi
 
 # --- Custom command override ---
-if [ -n "$CUSTOM_COMMAND" ]; then
+if [ -n "$CUSTOM_COMMAND" ] && [ "$_generation_ok" != true ]; then
   echo "Using custom_command from settings" >&2
   # The prompt arrives on stdin; its path is also exported for commands that want a file.
   export PROMPT_IMPROVER_PROMPT_FILE="$TMP_PROMPT"
@@ -285,7 +348,7 @@ if [ -n "$CUSTOM_COMMAND" ]; then
   unset _diag
 fi
 
-if [ "$_generation_ok" != true ] && [ -z "$CUSTOM_COMMAND" ]; then
+_pi_run_backends() {
 
 # --- Model first (so we can route backend cross-CLI) ---
 # Explicit --model / model: token wins; then env/settings.model
@@ -375,6 +438,14 @@ _model_for_backend() {
     fi
     if [ "$b" = "$PRIMARY_BACKEND" ]; then
       echo "WARNING: '$EXPLICIT_MODEL' is not a $b model; using $b's default." >&2
+    fi
+  fi
+  # Fast-path route tier (only when the user did not pick a model).
+  if [ -z "$EXPLICIT_MODEL" ] && [ -n "$FAST_TIER" ]; then
+    local routed
+    routed=$(pi_route_model "$b" "$FAST_TIER")
+    if [ -n "$routed" ]; then
+      echo "$routed"; return 0
     fi
   fi
   get_default_model_for_backend "$b"
@@ -510,6 +581,24 @@ for BACKEND_TRY in "${_backend_try_list[@]}"; do
   echo "Trying next available generator CLI…" >&2
 done
 
+}
+
+if [ "$_generation_ok" != true ] && [ -z "$CUSTOM_COMMAND" ]; then
+  _pi_run_backends
+  if [ "$_generation_ok" = true ] && [ -n "$FAST_GAPFILL" ]; then
+    printf '%s\n' "$GENERATED" >"$TMP_OUT"
+    if _merged=$(bash "$SCRIPT_DIR/compile/gapfill.sh" merge "$FAST_GAPFILL" "$TMP_OUT") && [ -n "$_merged" ]; then
+      GENERATED="$_merged"
+      echo "fast-path: tier B merged the gap sections into the compiled spec." >&2
+    else
+      echo "fast-path: tier B output was incomplete; running full generation." >&2
+      FAST_GAPFILL=""
+      _generation_ok=false
+      _pi_build_full_prompt
+      _pi_run_backends
+    fi
+    unset _merged
+  fi
 fi  # end built-in backends
 
 if [ "$_generation_ok" != true ]; then

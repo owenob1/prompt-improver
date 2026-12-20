@@ -1,0 +1,103 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill under skills/prompt-improver/, plus mcp/ (TypeScript Cloudflare Worker serving the skill over MCP) and site/ (Astro + shadcn/ui info page). No payment client appears in the gathered project context.</project>
+  <scope>The "payment client" named in the request, and its retry logic. Its file path is not in the gathered context and has to be located first.</scope>
+  <conventions>
+    - CLAUDE.md: Bash 3.2 compatible scripts (no mapfile, no ${var,,}, guard empty arrays under set -u); printf '%s\n' instead of echo for user text; POSIX grep classes only.
+    - CLAUDE.md: mcp/ test and typecheck run with `cd mcp &amp;&amp; npm ci &amp;&amp; npm run typecheck &amp;&amp; npm test`; the full suite is `bash tests/smoke-test.sh`.
+    - CLAUDE.md: update CHANGELOG.md for user-facing changes. An internal refactor with no behaviour change does not need an entry.
+  </conventions>
+  <current-behavior>Retry logic (attempt loop, backoff, retryable-error classification) is inlined in the payment client.</current-behavior>
+  <desired-behavior>The same retry behaviour lives in one reusable helper that the payment client calls. Externally observable behaviour of the payment client does not change.</desired-behavior>
+</context>
+
+<done>The payment client calls a standalone retry helper with identical attempt counts, delays and retryable-error rules, the helper has its own tests, and the project's typecheck and test commands exit 0.</done>
+
+<assumptions>
+  <assumption status="ask" category="scope">Where is the payment client? The gathered context for this repository (skills/, mcp/, site/, bench/) shows none. Likely: a file in another repository, or a module under mcp/src/ not listed in the context</assumption>
+  <assumption status="confirmed">Refactor only: retry behaviour stays the same (source: the request says "extract", not "change")</assumption>
+  <assumption status="default" category="scope">Only the payment client adopts the helper in this change; other retry sites are listed in the report, not migrated. Reason: keeps the diff reviewable and the behaviour change zero.</assumption>
+  <assumption status="default" category="output format">The helper takes the operation plus an options object (max attempts, delay or backoff function, an isRetryable predicate) and returns the operation's result or rethrows the last error. Reason: covers the existing logic without the helper knowing payment-specific errors.</assumption>
+  <assumption status="default" category="failure handling">Non-idempotent payment calls keep exactly the retry eligibility they have today; the helper adds no retries to calls that were not retried before. Reason: a new retry on a charge can double-bill.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase, cheapest first, and stop once the payment client file is known:
+  - Read CLAUDE.md and AGENTS.md (and any nested ones) for a mention of payments.
+  - One batch of targeted searches: `git grep -n -i -E 'payment|retry|backoff'` across tracked files.
+  - Read the payment client file in full, and its existing tests.
+  Record: the payment client path, the exact retry parameters (attempts, delays, jitter, which errors or status codes retry), and every caller.
+</research>
+
+<task id="1" name="locate-and-characterise">
+  <description>Find the payment client and pin its current retry behaviour with tests before any code moves.</description>
+  <requirements>
+    - Record the retry parameters found in research in the report.
+    - If the existing tests do not cover retry, add characterisation tests: success after N failures, give-up after max attempts with the last error surfaced, a non-retryable error not retried.
+    - Use fake timers or an injected sleep so the tests do not wait real time.
+  </requirements>
+  <verification>
+    - Run the project's test command (for mcp/: `cd mcp &amp;&amp; npm test`) and confirm the new characterisation tests pass against the unchanged code.
+  </verification>
+</task>
+
+<task id="2" name="extract-retry-helper" depends-on="1">
+  <description>Move the retry loop into a reusable helper and make the payment client call it.</description>
+  <approach>
+    Commit before editing:
+    - A generic helper parameterised by options and an isRetryable predicate. The payment-specific classification stays in the payment client as the predicate it passes in.
+    - Rejected: a payment-aware helper (classification inside the helper), because it would not be reusable by any other client.
+    - Place the helper beside the client's module, in a shared utilities location if the project already has one; do not create a new top-level directory.
+  </approach>
+  <acceptance_criteria>
+    - WHEN the operation fails with a retryable error fewer times than max attempts, the helper SHALL return the operation's successful result.
+    - WHEN the operation fails with a retryable error on every attempt, the helper SHALL throw the last error after exactly max attempts calls.
+    - IF the operation throws an error the predicate marks non-retryable, THEN the helper SHALL rethrow it after exactly 1 call.
+    - The payment client SHALL make the same number of attempts, with the same delays, as recorded in task 1.
+  </acceptance_criteria>
+  <requirements>
+    - Unit tests for the helper itself, separate from the payment client tests.
+    - No retry code remains inline in the payment client.
+  </requirements>
+  <verification>
+    - Run the characterisation tests from task 1 unchanged and confirm they pass.
+    - Run the helper's new unit tests and confirm they pass.
+    - If the code is under mcp/: `cd mcp &amp;&amp; npm ci &amp;&amp; npm run typecheck &amp;&amp; npm test` exits 0.
+    - Run `bash tests/smoke-test.sh` and confirm it exits 0.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: task 2 depends on the behaviour pinned in task 1.</strategy>
+  <constraints>
+    - Do not change retry counts, delays, jitter or which errors retry; this is a pure extraction.
+    - Do not add retries to calls that do not retry today; a retried charge can double-bill.
+    - Tests check correctness: implement the general logic, and do not delete, skip or loosen existing assertions to get a pass. If a test is wrong, report it instead of changing it.
+    - Do not edit the characterisation tests between task 1 and task 2.
+  </constraints>
+  <out-of-scope>
+    - Migrating other clients to the helper.
+    - Tuning the retry policy or adding circuit breakers.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If no payment client exists in this repository, report that once with the searches you ran and stop; do not create a payment client to extract from. If the retry logic is entangled with payment state so it cannot be extracted without a behaviour change, name the entanglement and extract only the part that is not blocked.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read every changed file: no placeholders, empty functions, or type escapes.
+  - Run the typecheck (`cd mcp &amp;&amp; npm run typecheck` if the code is in mcp/) and the tests (`cd mcp &amp;&amp; npm test`, then `bash tests/smoke-test.sh`).
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails. Fix those and re-run the commands above.
+  - Compare the retry parameters recorded in task 1 against the helper call site.
+  - Report status for each requirement: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found: (other retry sites that could adopt the helper)
+    Unconfirmed: (include where you looked)
+</check>

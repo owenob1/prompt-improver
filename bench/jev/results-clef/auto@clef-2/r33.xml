@@ -1,0 +1,102 @@
+<context>
+  <project>Pure-Bash Agent Skill under `skills/prompt-improver/` (no build step), plus `mcp/`, a TypeScript Cloudflare Worker that serves the skill over MCP, and `site/`, the Astro + shadcn/ui info page that Worker serves at `/`.</project>
+  <scope>Not stated by the request. A classifier ranked `site/src/components/EndpointField.astro` (used by `site/src/pages/index.astro`) as the most likely target, but that ranking came from a low-clarity request and is unconfirmed.</scope>
+  <conventions>
+    - CLAUDE.md "Conventions and traps" is binding for any Bash change: `printf '%s\n'` rather than `echo "$VAR"`, `grep … <<<"$VAR"` rather than piping into `grep -q`, POSIX classes only, Bash 3.2 safe (no `mapfile`, no `${var,,}`, guard empty arrays under `set -u`), `lib/settings.sh` never assigns `SCRIPT_DIR`, and the explicit `if .key == null` boolean checks stay as they are.
+    - Paired tables are intentional duplication: `runtime-defaults.json` tables and their Bash fallbacks in `lib/settings.sh`; `mcp/src/validate.ts` and `validate-prompt.sh`; `mcp/src/assemble.ts` and the assembler. Changing one side alone counts as a regression.
+    - `SKILL.md` and `references/` are product text read verbatim by the generator. Treat them as content, not as code.
+    - `mcp/src/generated/pack.ts` is generated and gitignored. Never edit it by hand.
+    - `plugins/prompt-improver/skills/prompt-improver` is a symlink. Never duplicate skill files.
+  </conventions>
+  <current-behavior>Unspecified. The user asks for the code to be "cleaned up" and names no files and no problem.</current-behavior>
+  <desired-behavior>The chosen files read more simply. Behaviour, output, exit codes and served content are unchanged.</desired-behavior>
+</context>
+
+<done>The agreed files are simplified, every listed check exits 0 with the same results as before the change, and the report lists each cleanup with its file and line.</done>
+
+<assumptions>
+  <assumption status="ask" category="scope">Which code should be cleaned up? Likely: the site page component `site/src/components/EndpointField.astro` (and `site/src/pages/index.astro`), or the whole `site/` folder, or the Bash scripts under `skills/prompt-improver/scripts/`.</assumption>
+  <assumption status="ask" category="terminology">What does "clean up" cover? Likely: behaviour-preserving tidying only (dead code, duplication, naming, comments), or also restructuring such as splitting components or files.</assumption>
+  <assumption status="default" category="failure-handling">Behaviour stays byte-for-byte identical: same rendered HTML and served content, same script stdout and exit codes. Reason: CLAUDE.md marks `generate-prompt.sh` exit codes as load-bearing, and the site is served by the MCP Worker.</assumption>
+  <assumption status="default" category="scope">No dependency upgrades, no new dependencies, no formatter or linter added. Reason: the repo has none by design, and an upgrade is not a cleanup.</assumption>
+  <assumption status="default" category="scope">Add a CHANGELOG.md entry only if a user-visible change slips in. A pure cleanup gets none. Reason: CLAUDE.md asks for entries on user-facing changes only.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase, in tiers, after the two ask items are answered:
+  - Tier 1: read CLAUDE.md, AGENTS.md and CONTRIBUTING.md again for rules that cover the agreed scope.
+  - Tier 2: read every file in the agreed scope and its direct callers (for the site component, `site/src/pages/index.astro`). Read `site/package.json` (if site is in scope) for its real check and build scripts. Run one batch of `rg` searches for each symbol you plan to remove or rename, and stop once all call sites are known.
+  - Record the baseline outputs of every verification command before the first edit.
+</research>
+
+<task id="1" name="baseline-and-inventory">
+  <description>Capture the current check results and list the concrete cleanups in the agreed scope before editing anything.</description>
+  <requirements>
+    - Run the checks that cover the scope and save their output: `bash tests/smoke-test.sh`; when `mcp/` or `site/` is in scope, also `cd mcp && npm ci && npm run typecheck && npm test` and `npx wrangler deploy --dry-run --outdir dist` from the directory that owns `wrangler` config; any site check script found in `site/package.json`.
+    - Write an inventory with one line per item: file:line, the kind (dead code, duplication, naming, stale comment, unused import or style), and the planned change.
+    - Mark any item that touches a paired table, a validator port, `SKILL.md` or `references/` as "paired" or "product text". Leave it out unless the user's answer includes it.
+  </requirements>
+  <verification>
+    - Every baseline command has saved output and an exit code.
+    - Each inventory item points to a file and line that exist (`sed -n '<line>p' <file>` shows the cited code).
+  </verification>
+</task>
+
+<task id="2" name="apply-cleanup" depends-on="1">
+  <description>Apply the inventory items as behaviour-preserving edits.</description>
+  <requirements>
+    - One kind of change per commit-sized step. Re-run the fastest relevant check after each step.
+    - Remove code only after `rg` shows it has no callers, including callers in `tests/`, `bench/`, `mcp/scripts/pack.mjs` and `.github/workflows/`.
+    - Bash edits keep to the CLAUDE.md conventions listed above.
+    - For `.astro` files: keep the same props, slot names, rendered markup and classes that `index.astro` relies on.
+  </requirements>
+  <acceptance_criteria>
+    - WHEN `bash tests/smoke-test.sh` runs after the cleanup, the suite SHALL exit 0 with the same group results as the baseline.
+    - WHERE `mcp/` is in scope, `npm run typecheck` and `npm test` in `mcp/` SHALL each exit 0.
+    - WHERE `site/` is in scope, the Worker dry-run build SHALL exit 0, and the built `/` page SHALL match the baseline build apart from asset hashes.
+    - IF an item would change output, exit codes or served content, THEN the agent SHALL drop it and list it under Found.
+  </acceptance_criteria>
+  <verification>
+    - `bash tests/smoke-test.sh` exits 0.
+    - When `mcp/` is in scope: `cd mcp && npm ci && npm run typecheck && npm test` exits 0.
+    - When `site/` is in scope: run the dry-run build, then `diff -r` the baseline and new `dist` output, ignoring hashed asset names. Expect no content differences.
+    - `git diff --stat` touches only files in the agreed scope.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: the two ask items are answered first, then task 1, then task 2.</strategy>
+  <constraints>
+    - Do not "deduplicate" the jq tables against their Bash fallbacks, or the TypeScript ports against the shell scripts. The duplication is the no-jq and MCP design, and smoke groups [9]–[11] and `mcp/test/validate.test.ts` check it.
+    - Do not simplify `if .key == null` boolean reads into jq `//`. It treats `false` as missing.
+    - Do not reword `SKILL.md` or `references/` as part of a code cleanup. The generator reads them verbatim.
+    - Tests check correctness. Implement the general logic, and do not delete, skip or loosen existing assertions or smoke groups to get a pass. If a test is wrong, report it instead of changing it.
+  </constraints>
+  <out-of-scope>
+    - Feature changes, dependency upgrades, new tooling (formatters, linters), CI changes.
+    - Files outside the scope the user confirmed.
+    - Editing generated `mcp/src/generated/pack.ts`.
+  </out-of-scope>
+  <stops>
+    - Before task 1, ask the user the two open questions from `<assumptions>` in one message.
+    - After that, if a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If a cleanup cannot be done without changing behaviour, or it conflicts with a CLAUDE.md convention, name it once under Found and continue with the remaining items. Do not invent a workaround.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read every changed file. Confirm there are no placeholders, no empty functions, and no leftover references to removed symbols (`rg` each removed name).
+  - Run `bash tests/smoke-test.sh`. When `mcp/` is in scope, also run `cd mcp && npm run typecheck && npm test`.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails. Fix those and re-run the commands above.
+  - Report status for each inventory item: done / partial / skipped, with the reason.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

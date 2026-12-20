@@ -1,0 +1,95 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill (no build step) plus `mcp/`, a TypeScript Cloudflare Worker, and `site/`, an Astro info page. The skill shells out to a separate coding CLI (`claude`, `codex`, `grok`, `gemini`, …) headlessly to generate XML specs.</project>
+  <scope>Read-only comparison. The retry behaviour in this repo lives in `skills/prompt-improver/scripts/generate-prompt.sh`, `skills/prompt-improver/scripts/lib/settings.sh` and `skills/prompt-improver/scripts/lib/backend-common.sh`. The tunable tables are in `skills/prompt-improver/config/runtime-defaults.json`, under `model_fallback_chains`, `limit_detection`, `cascade_scan_order` and `generation`.</scope>
+  <conventions>
+    From CLAUDE.md, here is how retries currently work:
+    - On failure, the loop walks a model cascade on the current CLI. Every chain starts with the requested model id.
+    - An account-level limit skips the rest of that CLI and moves to the next `preferred_backends` entry that is on PATH.
+    - A retryable limit moves to the next model in the chain.
+    - A fallback CLI uses its own default model (`_model_for_backend`).
+    - `is_account_limit_failure`, `is_model_retryable_failure` and `is_rate_limit_message_only` classify failures. They read stdout and stderr, and they also sniff output on exit 0.
+    - `backend-common.sh` sets a per-attempt timeout using `timeout`, then `gtimeout`, then a bash watchdog, and maps exit codes. `grok.sh` uses `hang_ok=true`.
+    - When every option is exhausted, the run exits with code 3 and prints `HOST_BOUNCE:RATE_LIMITED` or `HOST_BOUNCE:NO_HEADLESS`.
+  </conventions>
+</context>
+
+<done>A comparison report with a side-by-side table is delivered in chat. Every claim about this repo cites a file:line, every claim about Stripe cites a source URL with the date it was checked, and `git status --porcelain` shows no changes.</done>
+
+<assumptions>
+  <assumption status="confirmed">The deliverable is a comparison, not a change to the code. (source: the request says "compare")</assumption>
+  <assumption status="default" category="terminology">"Our retry strategy" means the generator retry and fallback logic in `generate-prompt.sh`, `lib/settings.sh` and `lib/backend-common.sh`, plus any retry code found in `mcp/src/`. Reason: per CLAUDE.md, this is the only retry mechanism in the repo.</assumption>
+  <assumption status="default" category="scope">The reference is stripe-node, with Stripe's general API docs on errors, idempotency and rate limits added for the language-neutral rules. stripe-python and stripe-go are mentioned only where they differ. Reason: `mcp/` is TypeScript, so Node is the closest analogue.</assumption>
+  <assumption status="default" category="output format">The report goes in chat and is not committed. Reason: the request asks for a comparison, not a docs change. If the user wants it kept, the place to put it is `docs/investigations/`.</assumption>
+  <assumption status="ask" category="terminology">Does "our retry strategy" mean this repo's generator cascade, or retry code in a different service that calls Stripe? Likely answer: this repo's cascade, or a payments service outside this repo.</assumption>
+</assumptions>
+
+<research>
+  Before task 1, answer each question below from the named source:
+  - How stripe-node retries requests: the default and maximum `maxNetworkRetries`, the backoff formula (initial delay, max delay, jitter), and which conditions trigger a retry (connection errors, 409, 429, 5xx, the `Stripe-Should-Retry` header, `Retry-After`). Source: stripe-node README and source on GitHub at the latest release tag, and the npm registry via `npm view stripe version`.
+  - How Stripe recommends using idempotency keys for safe retries. Source: the Stripe API reference sections "Idempotent requests" and "Errors".
+  - What Stripe says about rate limits and the client backoff it recommends. Source: the Stripe docs page on rate limits.
+  Then explore the codebase in tiers:
+  - Tier 1: read CLAUDE.md, the "Backend/model resolution" section.
+  - Tier 2: run one batch of `rg -n` searches for `retry|cascade|backoff|sleep|timeout|limit` in the three scripts named above, in `config/runtime-defaults.json`, and in `mcp/src/`. Stop once every retry decision point has been found.
+  Record the stripe-node version and the date checked, and the source URLs, before task 1 starts.
+</research>
+
+<task id="1" name="map-our-retry-strategy">
+  <description>Describe this repo's current retry behaviour exactly, with citations.</description>
+  <requirements>
+    - For each failure class (hard error, timeout, retryable limit, account-level limit, limit message with exit 0, hang after output), state the trigger, the action taken, any delay or backoff, the attempt cap, and the final exit code.
+    - Say whether retries add any delay or jitter, or are immediate. Say whether `Retry-After` or reset times in limit messages are parsed.
+    - Cite a file:line for every statement.
+  </requirements>
+  <verification>
+    - `rg -n "sleep|backoff|jitter|retry.after" skills/prompt-improver/scripts skills/prompt-improver/config mcp/src`: each hit is either covered in the map or named as unrelated.
+    - `bash skills/prompt-improver/scripts/smoke-test.sh` exits 0, which confirms nothing was changed while reading.
+  </verification>
+</task>
+
+<task id="2" name="compare-against-stripe" depends-on="1">
+  <description>Build a side-by-side comparison against the Stripe recommendations recorded during research.</description>
+  <requirements>
+    - Produce a table with these columns: dimension, ours (file:line), Stripe (URL), gap, risk (low / medium / high).
+    - Cover these dimensions: retry trigger classification, attempt cap, backoff and jitter, server retry hints (`Retry-After` / `Stripe-Should-Retry`), idempotency and side-effect safety, timeout per attempt, and the final failure surface.
+    - For each gap, say whether the Stripe practice applies. Generator calls are read-only CLI invocations rather than payment mutations, so idempotency keys may not transfer. Give a one-line reason in each case.
+    - End with at most 5 recommendations, ranked by risk. Each one names the file that would change and the smoke group that would cover it (groups [19]–[24] cover backend and orchestrator exit paths).
+  </requirements>
+  <verification>
+    - Each table row has a file:line citation and a Stripe URL, or an explicit "not applicable" with a reason.
+    - `git status --porcelain` prints nothing.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: research, then task 1, then task 2.</strategy>
+  <constraints>
+    - Do not edit scripts, config or `mcp/`. Recommendations stay as text, and the user decides what to implement.
+    - Separate "Stripe recommends" (with a cited source) from your own judgement. Do not state SDK defaults from memory, because they change between major versions.
+    - Treat limit detection as part of the retry strategy. It is classification by text sniffing on stdout and stderr, which has no counterpart in an HTTP SDK. Compare it to Stripe's error-type and status classification.
+  </constraints>
+  <out-of-scope>
+    - Adding Stripe as a dependency, or writing Stripe integration code.
+    - Changing `runtime-defaults.json` or the bash fallback tables.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If "our retry strategy" turns out to mean code outside this repository, say so once. Deliver the Stripe side of the research and the comparison against this repo's cascade, and do not guess at the other code.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Confirm no files were changed: `git status --porcelain` is empty.
+  - Confirm every claim about this repo in the report has a file:line, and every claim about Stripe has a URL and the date it was checked.
+  - Report the status of each requirement as done, partial or skipped.
+  - Report:
+    Blocked on me:
+    Changed: (none expected)
+    Found:
+    Unconfirmed: (include the places searched)
+</check>

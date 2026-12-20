@@ -1,0 +1,91 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill under `skills/prompt-improver/`, plus `mcp/` (a TypeScript Cloudflare Worker) and `site/` (Astro + shadcn/ui). CI runs on GitHub Actions on Ubuntu and macOS.</project>
+  <scope>`CONTRIBUTING.md` (modify). `CHANGELOG.md` (modify only if it lists contributor-facing doc changes). The smoke-test scripts are read-only.</scope>
+  <conventions>
+    - Full suite: `bash tests/smoke-test.sh`. This is what CI runs.
+    - Skill-package checks only: `bash skills/prompt-improver/scripts/smoke-test.sh`. It runs offline against stub CLIs.
+    - MCP job: `cd mcp && npm ci && npm run typecheck && npm test`.
+    - Bash 3.2 is supported on macOS. The scripts avoid `mapfile`, `${var,,}`, and empty-array expansion under `set -u`.
+    - The scripts use only POSIX grep classes, because BSD grep on macOS lacks `\s`, `\b` and BRE `\|`.
+    - `jq` is optional. Every lookup has a Bash fallback, and the smoke suite also runs a no-jq `PATH`.
+    - `lib/backend-common.sh` picks a timeout in this order: `timeout`, then `gtimeout`, then a pure-bash watchdog.
+    - Smoke groups `[19]`–`[24]` run under `env -i` with a stub-first `PATH`.
+    - AGENTS.md says to keep the root README short. Deep material stays in `skills/prompt-improver/references/`.
+  </conventions>
+  <current-behavior>CONTRIBUTING.md has no macOS-specific instructions for running the smoke tests. Its current content has not been read yet.</current-behavior>
+  <desired-behavior>A contributor on a stock Mac can follow CONTRIBUTING.md to run both smoke suites and the MCP checks, and knows which macOS differences are expected and which ones are failures.</desired-behavior>
+</context>
+
+<done>CONTRIBUTING.md has a macOS section with the exact smoke-test commands, the macOS prerequisites, and the platform notes, and every command in it was taken from or checked against the repo's scripts and CI workflow.</done>
+
+<assumptions>
+  <assumption status="confirmed">Both smoke commands and the MCP command listed in context are the canonical ones (source: CLAUDE.md).</assumption>
+  <assumption status="confirmed">CI runs on macOS (source: CLAUDE.md).</assumption>
+  <assumption status="default" category="scope">Add a subsection inside the existing testing or development section of CONTRIBUTING.md. Do not create a new file. Reason: the user named the CONTRIBUTING guide.</assumption>
+  <assumption status="default" category="terminology">"Smoke tests" means both `tests/smoke-test.sh` and the skill-package `smoke-test.sh`. The MCP checks get one line as an optional extra. Reason: CLAUDE.md lists all three as the CI path.</assumption>
+  <assumption status="default" category="prerequisites">The system `/bin/bash` 3.2 is enough. Homebrew `coreutils` (for `gtimeout`) and `jq` are optional speedups, not requirements. Reason: CLAUDE.md documents the bash 3.2 support and the fallbacks for both tools. Confirm this against the scripts before writing it.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase. Stop once these questions are answered:
+  - Read `CONTRIBUTING.md` in full. Find its section structure, heading levels and tone.
+  - Read `.github/workflows/ci.yml`. Find the macOS runner label, any `brew install` steps, and the exact commands the macOS job runs.
+  - Read the top of `tests/smoke-test.sh` and `skills/prompt-improver/scripts/smoke-test.sh`. Find the required tools, any `git`, `jq` or `node` checks, and whether the suite skips anything when a tool is missing.
+  - Read `skills/prompt-improver/scripts/lib/backend-common.sh`. Confirm the timeout fallback order.
+</research>
+
+<task id="1" name="document-macos-smoke-tests">
+  <description>Add a macOS section to CONTRIBUTING.md that explains how to run the smoke tests on a Mac.</description>
+  <requirements>
+    <group name="content">
+      - Prerequisites: what a stock Mac already has (bash 3.2, BSD grep, git through the Xcode Command Line Tools) and the optional installs (`brew install jq coreutils`), each with one line on what it changes.
+      - The run commands, in fenced bash blocks, from the repo root: the full suite, the skill-only suite, and the MCP checks. The MCP checks need Node; give the version CI uses.
+      - Platform notes. Say that the suite is meant to pass on the stock bash 3.2 and on BSD grep. Say that a no-jq run is covered by the suite itself.
+      - Contributor guidance for macOS-safe script edits, as 3–5 bullets taken from the CLAUDE.md conventions above. Link CLAUDE.md for the full list instead of copying it.
+      - A short troubleshooting list with 2–4 entries. Each entry gives a symptom and a fix, and comes only from what the scripts or CI show. Example entry: a missing `timeout` is not an error, because the watchdog fallback runs.
+    </group>
+    <group name="style">
+      - Match the existing heading levels and tone of CONTRIBUTING.md.
+      - Keep the addition to about 40–70 lines.
+    </group>
+  </requirements>
+  <acceptance_criteria>
+    - Every shell command in the new section matches a command in CLAUDE.md, ci.yml or the smoke scripts.
+    - Running `bash tests/smoke-test.sh` from the repo root on this machine exits 0, which shows the documented command is current.
+  </acceptance_criteria>
+  <verification>
+    - Run `grep -n "smoke-test.sh" CONTRIBUTING.md` and confirm that both script paths appear.
+    - Run `grep -n -i "macos" CONTRIBUTING.md` and confirm that the new section heading appears.
+    - Run `bash tests/smoke-test.sh` and confirm exit 0.
+    - Run `git diff --stat` and confirm that only CONTRIBUTING.md changed, plus CHANGELOG.md if you updated it.
+  </verification>
+</task>
+
+<execution>
+  <constraints>
+    - Do not edit any script to make the docs true. If the docs and the scripts disagree, document what the scripts actually do and report the mismatch.
+    - Do not claim a Homebrew package is required unless ci.yml or a script actually requires it.
+    - Do not add a macOS section to README.md. AGENTS.md keeps the root README short.
+    - Tests check correctness. Do not change smoke-test assertions.
+  </constraints>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If CI or the scripts show that macOS needs something CLAUDE.md does not mention, or that macOS is not actually covered, name it once in the report. Document what the scripts really do, and continue. Do not invent a workaround.
+  </escape>
+</execution>
+
+<check>
+  - Re-read CONTRIBUTING.md and confirm there are no placeholders or TODOs, and that the heading levels are consistent.
+  - Run `bash tests/smoke-test.sh`.
+  - Review the diff. List only merge-blocking problems: a wrong command, a wrong path, or a false prerequisite. For each one, give the file, the line, why it is wrong, and how to show it fails.
+  - Report the status of each requirement: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed: (for example, that the commands were not run on real macOS from here; say where you looked)
+</check>

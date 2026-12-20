@@ -1,0 +1,105 @@
+<context>
+  <project>Repository: a pure-Bash Agent Skill under skills/prompt-improver/, plus mcp/ (TypeScript Cloudflare Worker) and site/ (Astro + shadcn/ui). The provided context names no payment client, no payment-related path, and no language for it.</project>
+  <scope>The payment client's retry logic and a new reusable retry helper next to it. The exact files are unknown until the research step locates them.</scope>
+  <conventions>
+    - Agent instruction files: CLAUDE.md, AGENTS.md. Read both before editing.
+    - Known checks: `bash tests/smoke-test.sh` (full suite, what CI runs); `cd mcp &amp;&amp; npm ci &amp;&amp; npm run typecheck &amp;&amp; npm test` (MCP server).
+    - Bash code must run on Bash 3.2 (no mapfile, no ${var,,}, guard empty arrays under set -u) and use POSIX grep classes.
+    - Update CHANGELOG.md only if the change is user-facing.
+  </conventions>
+  <current-behavior>Retry logic (attempt loop, backoff, retryable-error decision) lives inline in the payment client.</current-behavior>
+  <desired-behavior>The retry logic lives in one reusable helper; the payment client calls it with identical observable behaviour: same attempt count, delays, retryable-error classification, and final error surfaced to callers.</desired-behavior>
+</context>
+
+<done>A reusable retry helper exists, the payment client uses it with unchanged retry behaviour, new helper tests pass, and the project's existing test and typecheck commands exit 0.</done>
+
+<assumptions>
+  <assumption status="ask" category="scope">The provided context shows no payment client in this repository. Which file or package is it? Likely: a path in another repository the user meant, or a file under mcp/src/ that the context did not list.</assumption>
+  <assumption status="default" category="behaviour">Pure refactor: retry count, backoff schedule, jitter, retryable-error rules and the error thrown after the last attempt stay identical. Reason: the request says extract, not change.</assumption>
+  <assumption status="default" category="scope">The helper is generic (operation callback plus options for attempts, delay schedule and an is-retryable predicate) and contains no payment-specific types or error codes. Reason: "reusable" means other clients can call it.</assumption>
+  <assumption status="default" category="scope">Other callers that already retry are not migrated to the helper in this change. Reason: keeps the diff to one behaviour-preserving move.</assumption>
+  <assumption status="default" category="failure-handling">If the existing code retries non-idempotent payment calls (for example charge creation) without an idempotency key, record it under Found and do not change it. Reason: fixing it changes payment behaviour and is a separate decision.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase, cheapest first, and stop once the target files are known:
+  - Read CLAUDE.md and AGENTS.md.
+  - One batch of targeted searches: `git grep -n -i -e payment -e retry -e backoff`, plus `git ls-files | grep -i payment`.
+  - Read the payment client file in full, and every caller of the function that retries.
+  - Check whether a retry or backoff helper already exists; if it does, extend it rather than adding a second one.
+  Record the payment client path, its language, the exact current retry parameters (attempts, delays, jitter, retryable conditions) and its test file before task 1 starts.
+</research>
+
+<task id="1" name="pin-current-retry-behaviour">
+  <description>Capture the current retry behaviour in tests before moving any code, so the refactor has an oracle.</description>
+  <requirements>
+    - Add or extend tests for the payment client that cover: success on first try, success after N-1 retryable failures, giving up after the last attempt, and no retry on a non-retryable error.
+    - Control time and the transport with fakes or stubs, following the existing test style in that package; no real network calls and no real sleeps.
+  </requirements>
+  <acceptance_criteria>
+    - WHEN the operation fails with a retryable error on every attempt, the payment client SHALL make exactly the recorded number of attempts and then surface the last error.
+    - IF the operation fails with a non-retryable error, THEN the payment client SHALL make exactly 1 attempt.
+  </acceptance_criteria>
+  <verification>
+    - Run the package's test command (found in research) on the unchanged code and confirm the new tests pass before task 2.
+  </verification>
+</task>
+
+<task id="2" name="extract-retry-helper" depends-on="1">
+  <description>Move the retry loop into a reusable helper and have the payment client call it.</description>
+  <requirements>
+    - The helper takes the operation plus options: max attempts, delay schedule, and an is-retryable predicate. Payment-specific retry rules stay in the payment client and are passed in.
+    - Place the helper beside existing shared utilities in the same package, following that package's naming and export style.
+    - Add unit tests for the helper itself, independent of payments.
+    - The payment client's public signature does not change.
+  </requirements>
+  <acceptance_criteria>
+    - WHEN the payment client tests from task 1 run against the refactored code, they SHALL pass with no edits to their assertions.
+    - WHEN the helper's predicate returns false for an error, the helper SHALL rethrow that error after 1 attempt.
+    - WHEN the helper exhausts max attempts, it SHALL rethrow the error from the final attempt.
+  </acceptance_criteria>
+  <approach>
+    Commit before editing:
+    - A plain function that wraps an operation, not a decorator or class wrapper. Reason: it is callable from any client without changing that client's structure.
+  </approach>
+  <verification>
+    - Run the package test command and confirm the task 1 tests and the new helper tests pass.
+    - `git grep -n` the payment client for the old loop (for example its sleep or attempt counter) and confirm no inline retry loop remains.
+    - Run `bash tests/smoke-test.sh` and confirm exit 0; if the client is under mcp/, also run `cd mcp &amp;&amp; npm run typecheck &amp;&amp; npm test`.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: research, then task 1 (tests on the old code), then task 2.</strategy>
+  <constraints>
+    - Keep retry parameters byte-for-byte identical; do not "improve" backoff, add jitter, or widen retryable errors during the move.
+    - Tests check correctness: implement the general logic, and do not delete, skip or loosen existing assertions to get a pass. If a test is wrong, report it instead of changing it.
+    - The task 1 tests must pass on the old code before the extraction; a test written after the move cannot show that behaviour was preserved.
+  </constraints>
+  <out-of-scope>
+    - Migrating other clients to the helper.
+    - Adding idempotency keys or changing which payment calls retry.
+    - New dependencies for retry or backoff.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If research finds no payment client in this repository, stop editing, report where you searched, and ask which repository or file was meant. Do not create a payment client or pick an unrelated retry loop as a substitute.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read every changed file: no placeholders, empty functions or type escapes.
+  - Run the package test command and typecheck found in research, plus `bash tests/smoke-test.sh`.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails. Fix those and re-run the commands above.
+  - Report status for each requirement: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed: (include where you searched for the payment client)
+</check>

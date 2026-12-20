@@ -1,0 +1,112 @@
+<context>
+  <project>Pure-Bash Agent Skill (no build step) under `skills/prompt-improver/`, plus `mcp/` (TypeScript Cloudflare Worker). Bash 3.2 (macOS) and Linux are both supported; CI runs both.</project>
+  <scope>`skills/prompt-improver/scripts/generate-prompt.sh` and every place the raw request flows after it: `lib/settings.sh`, `assemble-generation-prompt.sh`, `lib/backend-common.sh`, `backends/<cli>.sh`, the `backend_commands` template path (`backend_invocation: commands`), HOST_BOUNCE output, and the fast path (`fast-path.sh`, `compile/*.sh`). Tests go in `skills/prompt-improver/scripts/smoke-test.sh`.</scope>
+  <conventions>
+    - Never `echo "$user_text"` and never `echo "$VAR" | grep`. Use `printf '%s\n'` and `grep … <<<"$VAR"`.
+    - Bash 3.2: no `mapfile`, no `${var,,}`; use `${arr[@]+"${arr[@]}"}` for possibly-empty arrays under `set -u`.
+    - `lib/settings.sh` must never assign `SCRIPT_DIR`.
+    - Do not pipe large strings into an early-exiting `grep -q` under `set -o pipefail`.
+    - The raw request is wrapped in `<raw-request-to-improve>` and labelled DATA ONLY.
+    - `mcp/src/assemble.ts` is a line-for-line port of `assemble-generation-prompt.sh`; change both together.
+  </conventions>
+  <current-behavior>Unverified. `--raw-input-file -` exists as the documented safe path for text containing `$`, backticks or quotes; whether every downstream path (template rendering, fallback cascade, fast path, bounce output) keeps the text inert has not been audited.</current-behavior>
+  <desired-behavior>A request containing `$(…)`, backticks, `${…}`, `;`, `|`, quotes, a leading `-n`, or newlines reaches the generator byte-for-byte inside `<raw-request-to-improve>`, and no part of it is ever evaluated by a shell on any code path.</desired-behavior>
+</context>
+
+<done>A new smoke group feeds shell-metacharacter requests through every backend path and the fast path, asserts a canary file is never created and the request appears verbatim in the generator's input, and `bash tests/smoke-test.sh` exits 0.</done>
+
+<assumptions>
+  <assumption status="confirmed">Text a caller passes as `--raw-input "$(…)"` in double quotes is expanded by the caller's shell before the script runs; no change inside the script can prevent that. (source: shell semantics; `generate-prompt.sh` usage text already points to `--raw-input-file -` for such text)</assumption>
+  <assumption status="default" category="scope">The fix covers everything from argv/stdin onward, plus a doc note in the usage text and `SKILL.md` telling callers to use `--raw-input-file -` with a quoted heredoc (`<<'REQ'`). Reason: that is the only part this repo controls.</assumption>
+  <assumption status="default" category="output format">The request is passed verbatim, not escaped or stripped. Reason: the generator must see what the user typed; escaping would change the spec it writes.</assumption>
+  <assumption status="default" category="failure handling">If a user-overridden `backend_commands` template cannot carry the prompt without shell evaluation, the request goes via stdin or a temp file, never into the template string. Reason: templates are user-configurable and are the most likely eval site.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase (read `CLAUDE.md` first, then one batch of targeted searches):
+  - `rg -n 'eval|bash -c|sh -c|\$\(\s*\$|source <\(' skills/prompt-improver/scripts` — list every site and whether user text can reach it.
+  - `rg -n 'echo ' skills/prompt-improver/scripts` — any `echo` of a variable holding request text.
+  - Read how `backend_commands` templates are rendered and how `{model}`/prompt placeholders are substituted.
+  - Read the stub CLI and `STUB_MODE` handling in `scripts/smoke-test.sh` groups `[19]`–`[24]` and `[26]`.
+</research>
+
+<task id="1" name="audit-eval-sites">
+  <description>List every point where the raw request (or a string derived from it: prompt file, cache key, HOST_BOUNCE body, redacted fast-path payload) touches a shell evaluation, unquoted expansion, `echo`, or command-line argument.</description>
+  <requirements>
+    - Record each site as file:line, the variable, and safe / unsafe with one-line reason.
+    - Include the `commands` template path, the model cascade retry, the argv-cap stdin/file fallback in `backend-common.sh`, and `fast-path.sh`/`compile/*.sh`.
+  </requirements>
+  <verification>
+    - The audit list is in the plan output; every `rg` hit from the research step is accounted for.
+  </verification>
+</task>
+
+<task id="2" name="fix-unsafe-sites" depends-on="1">
+  <description>Make each unsafe site treat the request as data.</description>
+  <requirements>
+    - Replace `echo "$req"` with `printf '%s\n' "$req"`; quote every expansion of request-derived text.
+    - Remove any `eval`/`bash -c` that can receive request text; pass the prompt via stdin or a temp file instead.
+    - If `assemble-generation-prompt.sh` changes, mirror it in `mcp/src/assemble.ts`.
+    - Add a usage/`SKILL.md` note: callers pass arbitrary text with `--raw-input-file -` and a quoted heredoc.
+  </requirements>
+  <acceptance_criteria>
+    - WHEN the request is `$(touch "$CANARY")`, `generate-prompt.sh` SHALL exit with the same code it gives for a plain request, and `$CANARY` SHALL not exist afterwards.
+    - WHEN the request contains `` `touch "$CANARY"` ``, `${IFS}`, `;`, `|`, `'`, `"` or a newline, the assembled prompt file SHALL contain the request byte-for-byte inside `<raw-request-to-improve>`.
+    - WHEN the request is exactly `-n`, the assembled prompt SHALL contain `-n` inside `<raw-request-to-improve>`.
+    - WHILE `backend_invocation` is `commands` with a user template, the request SHALL reach the stub CLI verbatim and the canary SHALL not exist.
+    - IF the first model fails and the cascade retries, THEN the retried invocation SHALL receive the identical request bytes.
+  </acceptance_criteria>
+  <verification>
+    - `bash -n` passes on every changed script (smoke group `[1/8]`).
+    - `cd mcp && npm ci && npm run typecheck && npm test` exits 0 if `mcp/` changed.
+  </verification>
+</task>
+
+<task id="3" name="smoke-group" depends-on="2">
+  <description>Add a smoke group in `skills/prompt-improver/scripts/smoke-test.sh` covering each acceptance criterion against the existing `_stub` CLIs under `env -i`, including the no-jq `PATH`, `scripts` and `commands` invocation, a cascade retry (`STUB_LIMIT_MODELS`), and the fast path against the stub `/systemone`.</description>
+  <requirements>
+    - Each case uses a fresh `CANARY="$(mktemp -d)/pwned"` and asserts `[[ ! -e "$CANARY" ]]`.
+    - The stub records the prompt it received; compare with `[[ "$got" == *"$req"* ]]`, not `grep -q` in a pipeline.
+  </requirements>
+  <verification>
+    - `bash skills/prompt-improver/scripts/smoke-test.sh` exits 0.
+    - Temporarily reintroduce one `eval "$req"` locally: the new group fails. Revert it.
+    - `bash tests/smoke-test.sh` exits 0.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: 1 → 2 → 3. Update `CHANGELOG.md` with one user-facing line.</strategy>
+  <agent_constraints>
+    - NEVER put a destructive command such as `rm -rf` in a test payload, fixture or manual run. Use only `touch "$CANARY"` in a temp dir: if the fix is wrong, the payload runs, and the canary is the only acceptable thing for it to do.
+  </agent_constraints>
+  <constraints>
+    - Do not sanitise, escape or strip the request text; preserve it byte-for-byte.
+    - Do not loosen `pi_is_safe_model_id` or the `<raw-request-to-improve>` wrapper.
+    - Tests check correctness: implement the general fix, and do not delete, skip or loosen existing assertions to get a pass; if a test is wrong, report it.
+  </constraints>
+  <out-of-scope>
+    - Preventing expansion in a caller's own shell before argv (document only).
+    - Changing exit-code semantics or backend resolution order.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If a backend CLI can only take the prompt as a shell-evaluated string, name it once, route that backend through stdin or a file, and continue with the rest. Do not invent an escaping scheme.
+  </escape>
+</execution>
+
+<check>
+  - Re-read every changed file; confirm no placeholders and no remaining `echo` or `eval` on request text.
+  - Run `bash skills/prompt-improver/scripts/smoke-test.sh` and `bash tests/smoke-test.sh`; run `cd mcp && npm run typecheck && npm test` if `mcp/` changed.
+  - Review the diff. List only merge-blocking problems: file, line, why it is wrong, how to show it fails.
+  - Report status for each acceptance criterion: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

@@ -1,0 +1,125 @@
+<context>
+  <project>A pure-Bash Agent Skill (no build step, no package manager, no compiled code), plus `mcp/`, a TypeScript Cloudflare Worker that serves the skill's rules over MCP, and `site/`, the Astro + shadcn/ui info page that worker serves at `/`. It takes a vague coding request and rewrites it into a structured XML spec by shelling out to a *separate* coding CLI (`claude`, `grok`, `codex`, `gemini`, …) headlessly, then hands the result back to the host agent to execute.</project>
+  <scope>
+    - `skills/prompt-improver/scripts/gather-context.sh` (the file to change)
+    - `CHANGELOG.md`
+    - `skills/prompt-improver/scripts/smoke-test.sh`
+  </scope>
+  <current-behavior>`skills/prompt-improver/scripts/gather-context.sh`: deterministic project context for prompt enrichment. It has no `--verbose` option today.</current-behavior>
+  <desired-behavior>`gather-context.sh --verbose` prints `[gather-context]` diagnostic lines on stderr; without `--verbose` the stdout and exit codes of `gather-context.sh` are unchanged. `gather-context.sh --verbose` add a --verbose flag to gather-context.sh that prints which probes ran; without `--verbose` the output and exit codes are unchanged.</desired-behavior>
+  <conventions>
+    - Group `[1/8]` of the skill smoke test runs `bash -n` over every `scripts/**/*.sh`, so syntax errors are caught without a separate lint step. There is no typecheck, formatter, or linter.
+    - `generation.forbid_agent_codebase_search` (default true) forbids the generator from grepping or globbing; repo facts come only from `gather-context.sh`, which is strictly fixed-path probes plus git metadata — no recursive `find`, no glob search, no index.
+    - Bash 3.2 (macOS) is supported.
+    - The repo index in `compile/candidates.sh` (`git ls-files`, `git grep -F`) is allowed on the fast path only; `gather-context.sh` stays fixed-path.
+  </conventions>
+  <user-request>
+    add a --verbose flag to gather-context.sh that prints which probes ran
+  </user-request>
+</context>
+
+<done>`gather-context.sh --verbose` prints `[gather-context]` diagnostic lines on stderr; without `--verbose` the stdout and exit codes of `gather-context.sh` are unchanged.</done>
+
+<task id="1" name="add-verbose-flag">
+  <description>Add a `--verbose` option to `skills/prompt-improver/scripts/gather-context.sh` that makes it print diagnostic lines on stderr about what it is doing, without changing its normal output. Add `--verbose` to `gather-context.sh` so that it add a --verbose flag to gather-context.sh that prints which probes ran.</description>
+
+  <approach>
+    Commit before editing:
+    - Before editing, read `skills/prompt-improver/scripts/gather-context.sh` end to end: find where options are parsed, where the usage text lives, and every point the new diagnostics must cover, including points inside helpers, loops, subshells and command substitutions.
+    - List every place `--verbose` must report on before writing any code, and keep that list to check coverage against at the end.
+    - Choose one design and commit to it: a single logging helper called at each reporting point (preferred when the points are scattered), or wrapping an existing helper those points already share. Criteria: every point covered, smallest diff, default output untouched.
+  </approach>
+
+  <requirements>
+    <group name="behaviour">
+      - `gather-context.sh --verbose` add a --verbose flag to gather-context.sh that prints which probes ran.
+      - Without `--verbose`, the standard output and exit codes of `gather-context.sh` are identical to today's.
+      - Diagnostic output from `--verbose` goes to stderr only, so anything that consumes stdout is unaffected.
+    </group>
+    <group name="format">
+      - Each diagnostic line has a stable, greppable prefix and shape: `[gather-context] <event> <subject> -> <result>`.
+      - Report what did not happen as well as what did: results are `hit`, `miss`, or `skipped (<reason>)`, so "not checked" is distinguishable from "checked and absent".
+      - Finish with one summary line on stderr giving the totals: how many probes items were reported and how each ended.
+    </group>
+    <group name="interface">
+      - `--verbose` is accepted before or after the positional arguments.
+      - `--verbose` is listed in the usage/help text of `gather-context.sh` in the existing format, with a one-line description.
+    </group>
+  </requirements>
+
+  <examples>
+    <example>
+      <input>a normal run of `gather-context.sh` with `--verbose`</input>
+      <output>stderr has one `[gather-context]` line for each probes, then the summary line; stdout is unchanged</output>
+      <reasoning>Diagnostics are the feature; keeping them off stdout protects every consumer of the normal output.</reasoning>
+    </example>
+    <example>
+      <input>a run of `gather-context.sh` with `--verbose` where one probes cannot run</input>
+      <output>that probes is reported as `skipped (<reason>)`</output>
+      <reasoning>Something that never ran must still be visible, or users cannot tell "not checked" from "absent".</reasoning>
+    </example>
+    <example>
+      <input>the same run of `gather-context.sh` without `--verbose`</input>
+      <output>no `[gather-context]` lines on stderr; stdout and the exit code identical to before the change</output>
+      <reasoning>The default path must not change at all.</reasoning>
+    </example>
+  </examples>
+
+  <verification>
+    - `bash -n skills/prompt-improver/scripts/gather-context.sh` succeeds.
+    - `grep -n -F -- '--verbose' skills/prompt-improver/scripts/gather-context.sh` shows at least two matches: the option parsing and the usage/help text.
+    - The usage/help text printed by `skills/prompt-improver/scripts/gather-context.sh` lists `--verbose` with a one-line description.
+    - `diff <(bash skills/prompt-improver/scripts/gather-context.sh 2>/dev/null) <(bash skills/prompt-improver/scripts/gather-context.sh --verbose 2>/dev/null)` produces no output.
+    - `bash skills/prompt-improver/scripts/gather-context.sh --verbose 2>&1 >/dev/null` prints one or more `[gather-context]` lines and the summary line.
+    - `bash skills/prompt-improver/scripts/gather-context.sh 2>&1 >/dev/null` prints no `[gather-context]` lines.
+  </verification>
+</task>
+
+<task id="2" name="regression-coverage-and-changelog" depends-on="1">
+  <description>Record the change where the project keeps its tests and history.</description>
+  <requirements>
+    - In `skills/prompt-improver/scripts/smoke-test.sh`: Add a regression check next to the existing coverage for `gather-context.sh`: stdout and exit code are identical with and without `--verbose`, and stderr contains `[gather-context]` only with the flag.
+    - In `CHANGELOG.md`: Add an entry describing `--verbose`.
+  </requirements>
+  <verification>
+    - `bash tests/smoke-test.sh` passes.
+    - `git diff --name-only` lists `CHANGELOG.md` and `skills/prompt-improver/scripts/smoke-test.sh`.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: task 2 depends on task 1.</strategy>
+  <constraints>
+    - Callers of `gather-context.sh` (`skills/prompt-improver/scripts/generate-prompt.sh`) keep calling it without `--verbose`; do not change them.
+    - Do not reorder or reword any existing output of `gather-context.sh`.
+    - The flag only reports on probes items that already exist; do not add new ones.
+  </constraints>
+  <out-of-scope>
+    - Timing or profiling information for each probes.
+    - Timing, profiling, or log levels beyond the single `--verbose` switch.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If some probes items cannot be reported without restructuring the code (for example inside command substitutions or subshells), list them and ask before restructuring; do not skip them silently.
+    If the request is ambiguous, contradicts what the code shows, or would change the default output, stop and ask rather than guessing or working around it.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read `skills/prompt-improver/scripts/gather-context.sh` and confirm `--verbose` is parsed and listed in the usage text, every diagnostic line is written to stderr, and no existing output line was reordered or reworded.
+  - Re-read `skills/prompt-improver/scripts/gather-context.sh` and confirm every probes item is reported, and that all diagnostics go to stderr.
+  - Re-read every changed file and confirm each project rule listed under conventions still holds.
+  - Run `bash tests/smoke-test.sh` and confirm it passes.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails. Fix those and re-run the commands above.
+  - Compare the result against every point in the user request; report done / partial / skipped for each requirement.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

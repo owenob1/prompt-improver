@@ -1,0 +1,17 @@
+fast-path: jev L1 1670ms, prior 1521ms, L1b 766ms — triage=rough cell=bugfix.script fit=true target=none multi=0.0129 clarity=1.4587 risk=0.5768 complexity=1.1117
+fast-path: compiled bugfix.script: 21/51 items, 30 dropped by guards or slots; gaps=1 valid=true warnings=2
+fast-path: tier C: cell bugfix.script requires: g_code; LLM (high tier) with Jev grounding (3268ms)
+Gathered deterministic project context (4581 bytes).
+Using backend: claude via host CLI (claude) (model: opus)
+Trying backend: claude (model: opus)
+PASS: task blocks found (3)
+PASS: all tasks have verification (3/3)
+PASS: check block present
+PASS: typecheck/static-analysis command found
+PASS: escape clause present
+PASS: done line present
+PASS: stops block present
+PASS: assumptions block present
+PASS: check block re-reads changed files
+
+VALIDATION: PASS

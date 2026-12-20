@@ -1,0 +1,92 @@
+<context>
+  <project>Pure-Bash Agent Skill under skills/prompt-improver/ that shells out headlessly to a separate generator CLI (claude, codex, grok, gemini, and multi-provider CLIs), plus mcp/ (TypeScript Cloudflare Worker) and site/ (Astro info page). jq is optional; Bash 3.2 is supported.</project>
+  <scope>Read-only investigation of the generator backends: skills/prompt-improver/scripts/backends/*.sh, skills/prompt-improver/scripts/lib/backend-common.sh, skills/prompt-improver/scripts/lib/settings.sh, skills/prompt-improver/config/runtime-defaults.json (backend_commands, backend_model_flags, supported_backends, backend_binaries), and the backend_invocation switch in scripts/generate-prompt.sh. site/ and mcp/ are not in scope: the MCP server calls no model.</scope>
+  <conventions>CLAUDE.md states: "Generators must stay read-only: every script disables tools or avoids auto-approval where the CLI allows it." Backends resolve two ways: backend_invocation=scripts (default) runs scripts/backends/&lt;name&gt;.sh; commands renders the backend_commands template; auto uses the template only when the user overrode it. lib/backend-common.sh closes stdin, applies the per-attempt timeout, and caps argv at 120 KB.</conventions>
+</context>
+
+<done>A report lists every supported backend with a read-only classification, the exact flag or mechanism behind it cited as file:line, and the gaps, while git status shows no changes.</done>
+
+<assumptions>
+  <assumption status="confirmed">The generator must not write files or run commands (source: CLAUDE.md, "Generators must stay read-only").</assumption>
+  <assumption status="default" category="terminology">"Fully read-only" means the CLI itself refuses writes and shell execution: a sandbox, a tool allowlist, or tools disabled. "Avoids auto-approval" with closed stdin counts as a weaker class. Reason: a missing approval prompt is a side effect of headless mode, not a guarantee from the CLI.</assumption>
+  <assumption status="default" category="scope">The deliverable is an answer only, with no code or config changes. Recommended fixes are listed, not applied. Reason: the request is a question.</assumption>
+  <assumption status="default" category="scope">Cover both invocation paths: the shipped scripts and the backend_commands templates, including a user-overridden template. Reason: an override can drop the read-only flags.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase, in tiers:
+  - Tier 1: read CLAUDE.md, AGENTS.md, and skills/prompt-improver/SKILL.md for statements on generator read-only behaviour.
+  - Tier 2: read every file in skills/prompt-improver/scripts/backends/ and lib/backend-common.sh, then the backend_commands and backend_model_flags entries in config/runtime-defaults.json and their bash fallbacks in lib/settings.sh. Stop once every backend in supported_backends is mapped to its invocation flags.
+  Look up, from each vendor's official CLI documentation or the CLI's own --help output when it is on PATH:
+  - What each read-only-related flag found in tier 2 actually does in headless mode (for example a sandbox mode, a permission mode, a tool allowlist or denylist, an approval policy). Record the docs URL and the date checked.
+  - Whether that flag blocks file writes and shell execution, or only suppresses prompts.
+</research>
+
+<task id="1" name="map-backend-read-only-enforcement">
+  <description>For each backend in supported_backends, determine whether the generator runs fully read-only and name the mechanism that enforces it.</description>
+  <requirements>
+    <group name="classification">
+      - One row per backend: name, invocation path (script and template), flags passed, class, evidence (file:line plus doc URL).
+      - Classes: enforced (the CLI blocks writes and exec), soft (no auto-approval; relies on closed stdin and headless denial), none (no restriction found).
+      - Note where the script and the backend_commands template disagree.
+    </group>
+    <group name="shared-mechanisms">
+      - Describe what lib/backend-common.sh contributes (closed stdin, timeout, stdin or file fallback for large prompts) and state which of these prevent writes and which do not.
+      - State whether any smoke group asserts the read-only flags. Cite the group number, or record "no test found" together with where you looked.
+    </group>
+    <group name="gaps">
+      - List each way read-only could be lost: a user-overridden backend_commands template, backend_invocation=commands or auto, a multi-provider CLI without a sandbox flag, a version of the CLI where the flag changed.
+      - For each gap, give one recommended fix. Do not apply it.
+    </group>
+  </requirements>
+  <examples>
+    <example>
+      <input>A backend script passes a sandbox flag set to read-only, and the vendor docs say it blocks writes and network access.</input>
+      <output>Class: enforced. Evidence: the script's file:line and the docs URL.</output>
+      <reasoning>The CLI itself refuses writes, independent of stdin or prompts.</reasoning>
+    </example>
+    <example>
+      <input>A script omits any auto-approve or "yolo" flag but disables no tools.</input>
+      <output>Class: soft.</output>
+      <reasoning>Writes are blocked only because nothing can answer an approval prompt with stdin closed. A CLI that auto-approves in non-interactive mode would write.</reasoning>
+    </example>
+    <example>
+      <input>A script is read-only, but its default backend_commands template has no restricting flag.</input>
+      <output>Class: enforced (scripts path), none (commands path). Listed under gaps.</output>
+      <reasoning>Classification is per invocation path, because backend_invocation selects between them.</reasoning>
+    </example>
+  </examples>
+  <verification>
+    - ls skills/prompt-improver/scripts/backends/ — every backend script appears in the report
+    - jq '.supported_backends' skills/prompt-improver/config/runtime-defaults.json — every entry has a row
+    - grep -n each cited flag in its cited file — each grep matches at the cited line
+    - git status --porcelain — empty output
+  </verification>
+</task>
+
+<execution>
+  <constraints>
+    - Do not edit any file, including CHANGELOG.md. This is an answer, not a change.
+    - Do not run a real generator CLI to test write behaviour. A live run can write to the repo or spend quota. Use --help output and docs instead.
+    - Classify a backend from its flags and documentation, not from the "Generators must stay read-only" sentence in CLAUDE.md alone.
+  </constraints>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If the vendor docs for a flag cannot be found or contradict the CLI's --help output, mark that backend "unconfirmed", name the conflict once, and continue with the rest. Do not guess a class.
+  </escape>
+</execution>
+
+<check>
+  Before reporting:
+  - Confirm no files were changed: git status --porcelain is empty.
+  - Re-check that each file:line citation in the table matches the file.
+  - Report the table, then:
+    Blocked on me:
+    Changed: none
+    Found:
+    Unconfirmed: (include where you looked)
+</check>

@@ -1,0 +1,111 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill under `skills/prompt-improver/` (no build step), plus `mcp/` (a TypeScript Cloudflare Worker that serves the skill's rules over MCP) and `site/` (the Astro + shadcn/ui info page that the Worker serves at `/`). `plugins/prompt-improver/skills/prompt-improver` is a symlink to the canonical skill folder.</project>
+  <scope>Not yet determined. The request names no target, so the subject could be any of: the generated XML specs (`SKILL.md`, `references/`), the orchestrator and backends (`scripts/`), the Jev fast path (`scripts/compile/`, `assets/library/`), the MCP server (`mcp/`), the info page (`site/`), or the docs (`README.md`, `CONTRIBUTING.md`).</scope>
+  <conventions>
+    - Full suite: `bash tests/smoke-test.sh`. Skill-only checks: `bash skills/prompt-improver/scripts/smoke-test.sh`. MCP: `cd mcp && npm ci && npm run typecheck && npm test`.
+    - `mcp/src/validate.ts` and `mcp/src/assemble.ts` are line-for-line ports of `validate-prompt.sh` and `assemble-generation-prompt.sh`. Change each pair together.
+    - jq is optional. Every table in `config/runtime-defaults.json` has a Bash fallback in `lib/settings.sh`, and both must change together.
+    - Bash 3.2 and BSD grep are supported. Use POSIX classes and `printf '%s\n'`, not `echo "$user_text"`.
+    - `generate-prompt.sh` exit codes 0–4 are load-bearing for `SKILL.md` and every caller.
+    - Never duplicate skill files at the repo root. Update `CHANGELOG.md` for user-facing changes.
+  </conventions>
+  <current-behavior>The raw request is "make it better", with no prior conversation, so neither the subject ("it") nor the measure ("better") is stated.</current-behavior>
+</context>
+
+<done>The user has a ranked list of 3–5 concrete improvement proposals for the target they chose, each with the files involved, the measurable change, and the verification command, and no file in the repository has been modified.</done>
+
+<assumptions>
+  <assumption status="confirmed">Output mode is plan: propose, do not edit. (source: the request's mode)</assumption>
+  <assumption status="ask" category="scope">Which part should be improved? Likely: the quality of the generated XML specs (`SKILL.md` + `references/`), or the reliability of backend and model resolution (`scripts/generate-prompt.sh`, `lib/settings.sh`), or the MCP server (`mcp/`), or the info page (`site/`).</assumption>
+  <assumption status="ask" category="terminology">What does "better" mean here? Likely: fewer validator warnings and sharper specs, or fewer failed or bounced generations, or faster runs, or clearer docs for new users.</assumption>
+  <assumption status="default" category="failure handling">If the user does not answer, audit the generated-spec quality path (`SKILL.md`, `references/`, `validate-prompt.sh`). Reason: CLAUDE.md calls those files "the actual product".</assumption>
+  <assumption status="default" category="scope">Proposals must keep every public contract: exit codes 0–4, the `HOST_BOUNCE:` prefixes, settings keys, and the XML tag names the validator checks. Reason: callers and `SKILL.md` branch on them.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase, in tiers, after the user answers the two questions:
+  - Tier 1: re-read `CLAUDE.md`, `AGENTS.md`, `CONTRIBUTING.md`, and the top entries of `CHANGELOG.md` for known gaps and recent direction.
+  - Tier 2: one batch of targeted reads in the chosen area only, stopping once the files involved are known. Use `rg` for text search, not a recursive read of the tree.
+  - For the spec-quality target: run `bash skills/prompt-improver/scripts/validate-prompt.sh` over `examples/fixtures/valid-prompt.xml` and note every warning it emits.
+  - For the MCP target: read `mcp/src/server.ts`, `mcp/src/validate.ts`, and `mcp/test/validate.test.ts`.
+</research>
+
+<task id="1" name="baseline">
+  <description>Record the current state so every proposal can be measured against it.</description>
+  <requirements>
+    - Run the test commands below and record pass/fail with the failing group or test name.
+    - Record `git status --porcelain` output before any other step.
+  </requirements>
+  <verification>
+    - Run `bash tests/smoke-test.sh` and record its exit code and any failing group.
+    - Run `cd mcp && npm ci && npm run typecheck && npm test` and record its exit code.
+    - Run `git status --porcelain` and record the output.
+  </verification>
+</task>
+
+<task id="2" name="improvement-proposals" depends-on="1">
+  <description>Produce a ranked list of improvement proposals for the target and measure the user chose.</description>
+  <requirements>
+    - 3 to 5 proposals, ranked by impact on the user's stated measure.
+    - Each proposal states: the problem with evidence (file:line, a command and its output, or a validator warning), the change as a delta, the files to modify, paired files that must change with them (for example `validate-prompt.sh` with `mcp/src/validate.ts`), the risk level (low/medium/high), and one verification command with its expected result.
+    - Each proposal names which smoke group or MCP test covers it, or states that a new case is needed.
+  </requirements>
+  <examples>
+    <example>
+      <input>Evidence: `validate-prompt.sh` warns about vague adjectives on two examples in `references/before-after-examples.md`.</input>
+      <output>Proposal kept: replace those adjectives with measurable criteria; verify with `cd mcp && npm test` (which runs every xml example in the references).</output>
+      <reasoning>Concrete evidence, a contained change in the product files, and an existing test that covers it.</reasoning>
+    </example>
+    <example>
+      <input>Idea: "rewrite the orchestrator in TypeScript for readability".</input>
+      <output>Proposal dropped.</output>
+      <reasoning>It contradicts the pure-Bash design in CLAUDE.md, has no evidence of a defect, and has an unbounded blast radius.</reasoning>
+    </example>
+    <example>
+      <input>Idea: add a model alias for a new model family.</input>
+      <output>Proposal kept only if it lists both `config/runtime-defaults.json` and `_builtin_normalize_model_id` in `lib/settings.sh`, verified by smoke groups [9]–[11].</output>
+      <reasoning>The jq-optional convention means a one-sided change passes with jq and fails without it.</reasoning>
+    </example>
+  </examples>
+  <verification>
+    - Run `git status --porcelain` and confirm the output matches the task 1 baseline.
+    - Confirm every proposal names at least one file path that exists (`git ls-files <path>` returns it).
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: answers to the two ask items, then task 1, then task 2.</strategy>
+  <constraints>
+    - Plan mode: read and run tests only. Do not edit, create, or delete files, and do not commit.
+    - Do not propose changes that break exit codes 0–4, the `HOST_BOUNCE:` output prefixes, or the validator's tag contract. Callers branch on them.
+    - Do not propose turning the Jev fast path on by default. It ships `off` because request data leaves the machine.
+    - Do not propose adding recursive search to `gather-context.sh`. Smoke group [14] forbids it, and it keeps context reproducible.
+    - Tests check correctness: proposals must not delete, skip, or loosen existing assertions to get a pass.
+  </constraints>
+  <out-of-scope>
+    - Implementing any proposal. That waits for the user to approve the plan.
+    - Deploying the Worker or the site.
+  </out-of-scope>
+  <stops>
+    - Two open questions remain, so ask the user both before task 1, in one message.
+    - After the answers, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If the chosen target and measure contradict a project convention, name the conflict once and propose the nearest change that keeps the convention. Do not invent a workaround.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Confirm no files were changed: `git status --porcelain` matches the task 1 baseline.
+  - Re-run `bash tests/smoke-test.sh` and confirm the result matches task 1.
+  - Review each proposal for merge-blocking problems only: a broken contract, a missing paired file, or a convention violation. Name the file, why it is wrong, and how to show it fails.
+  - Report status for each requirement: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed: (include where you looked)
+</check>

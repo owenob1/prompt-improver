@@ -1,0 +1,110 @@
+<context>
+  <project>Pure-Bash Agent Skill under `skills/prompt-improver/` (no build step), plus `mcp/` (TypeScript Cloudflare Worker) and `site/` (Astro). jq is optional; Bash 3.2 on macOS and Ubuntu are both supported in CI.</project>
+  <scope>The settings loader `skills/prompt-improver/scripts/lib/settings.sh` (`load_settings`) and the settings layers it merges: `config/runtime-defaults.json`, `config/settings.default.json`, `~/.config/prompt-improver/settings.json`, `.prompt-improver/settings.json`. Add a regression case to `skills/prompt-improver/scripts/smoke-test.sh`, and an entry to `CHANGELOG.md`.</scope>
+  <conventions>
+    - `lib/settings.sh` never assigns `SCRIPT_DIR`. It uses `_PI_*` names for its own paths (smoke group [2/8]).
+    - Every jq lookup has a Bash fallback for when jq is absent. The fix must work on both paths.
+    - Use `printf '%s\n'` and `grep … <<<"$VAR"`. Do not use `echo "$VAR" | grep`, and do not pipe into an early-exiting `grep -q` under pipefail.
+    - Use POSIX classes (`[[:space:]]`). Avoid `mapfile`, `${var,,}`, and bare `${arr[@]}` on a possibly-empty array under `set -u`.
+    - jq's `//` treats `false` as missing. Keep the explicit `== null` checks in `load_settings`.
+  </conventions>
+  <current-behavior>The settings loader crashes when a settings file exists but is empty. The exact command, error text and exit status are not yet recorded.</current-behavior>
+  <desired-behavior>An empty settings file is treated as an empty settings layer, and the remaining layers and env overrides apply as usual.</desired-behavior>
+</context>
+
+<done>A 0-byte `.prompt-improver/settings.json` no longer crashes `generate-prompt.sh` or `load_settings`, with and without jq on PATH. The new smoke regression case passes, and `bash tests/smoke-test.sh` exits 0.</done>
+
+<assumptions>
+  <assumption status="default" category="terminology">"The config file" means one of the user-editable settings layers, `~/.config/prompt-improver/settings.json` or `.prompt-improver/settings.json`. Reason: these are the only config files users create by hand. If reproduction shows a different file (an `mcp/` or `site/` config), fix that one and say so in the report.</assumption>
+  <assumption status="default" category="collection-semantics">A file that is 0 bytes or whitespace-only behaves exactly like `{}`. Reason: that is the least surprising meaning of "no settings".</assumption>
+  <assumption status="default" category="failure-handling">Malformed non-empty JSON keeps its current behaviour. Reason: it is a separate defect, and silencing it would hide user errors.</assumption>
+  <assumption status="default" category="scope">The fix also applies to the shipped `config/*.json` layers if they go through the same read path. Reason: a single guard at the shared read point covers every layer.</assumption>
+</assumptions>
+
+<task id="1" name="reproduce-empty-config">
+  <description>Find the smallest invocation that crashes on an empty settings file, run it with and without jq, and record the output and exit status.</description>
+  <requirements>
+    - In a temp git repo, create an empty `.prompt-improver/settings.json` with `: > .prompt-improver/settings.json`.
+    - Source `lib/settings.sh` and call `load_settings`, or run `bash scripts/assemble-generation-prompt.sh "x"` from that repo.
+    - Record stderr, the exit status, and the line in `lib/settings.sh` where the empty value first breaks: the jq merge, the slurp, the fallback parser, or an unset variable under `set -u`.
+    - Repeat with a PATH that has no jq, using the same approach as the no-jq smoke group.
+    - Write the root cause as one sentence before editing.
+  </requirements>
+  <verification>
+    - Run the reproduction and confirm it exits non-zero, or prints a jq/bash error, on the unpatched tree.
+    - `git status --porcelain` shows no changes yet.
+  </verification>
+</task>
+
+<task id="2" name="fix-empty-config" depends-on="1">
+  <description>Treat an empty or whitespace-only settings file as an empty layer at the point where the file is first read.</description>
+  <approach>
+    Commit before editing:
+    - Put the guard where a settings file is read, before it reaches jq or the Bash fallback. Skip the layer, or substitute `{}`, when the file has no non-whitespace content.
+    - Rejected alternative: wrapping the jq call in `2>/dev/null || true`. It would also hide malformed-JSON errors and violate the no-silenced-errors rule.
+  </approach>
+  <acceptance_criteria>
+    - WHEN `.prompt-improver/settings.json` is 0 bytes, `load_settings` SHALL return 0 and resolve the same values it resolves when the file is absent.
+    - WHEN the file contains only whitespace or newlines, `load_settings` SHALL return 0 with the same values as when the file is absent.
+    - WHILE jq is not on PATH, an empty settings file SHALL produce the same result as with jq.
+    - IF the file contains malformed non-empty JSON, THEN the loader SHALL behave exactly as before the fix (same exit status and stderr).
+    - WHEN `PROMPT_IMPROVER_*` env overrides are set alongside an empty file, the loader SHALL still apply them.
+  </acceptance_criteria>
+  <verification>
+    - Re-run the task 1 reproduction, with and without jq, and confirm exit 0 and no error output.
+    - `bash -n skills/prompt-improver/scripts/lib/settings.sh` exits 0.
+    - `grep -n 'SCRIPT_DIR=' skills/prompt-improver/scripts/lib/settings.sh` returns no match.
+  </verification>
+</task>
+
+<task id="3" name="regression-and-changelog" depends-on="2">
+  <description>Add a smoke regression case for empty and whitespace-only settings files on both the jq and no-jq PATH, and add a Fixed entry to CHANGELOG.md.</description>
+  <requirements>
+    - Follow the existing settings-related smoke groups for structure: `env -i`, a stub-first PATH, and the no-jq variant.
+    - The case fails on the pre-fix code. Confirm this by stashing the fix and running the case once.
+    - The CHANGELOG `Fixed` entry names the symptom users saw (the crash with an empty settings file) and which files it affected.
+  </requirements>
+  <verification>
+    - `bash skills/prompt-improver/scripts/smoke-test.sh` exits 0.
+    - `bash tests/smoke-test.sh` exits 0.
+    - `grep -n -i 'empty' CHANGELOG.md` shows the new entry.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: reproduce, then fix, then add the regression case and changelog entry.</strategy>
+  <constraints>
+    - Tests check correctness. Implement the general logic, and do not delete, skip or loosen existing assertions to get a pass. If a test is wrong, report it instead of changing it.
+    - Do not add `2>/dev/null`, `|| true`, or a catch-all around the jq merge. Malformed JSON must still surface.
+    - Detect "empty" without `echo` or a pipe into `grep -q`. For example, read with `$(<file)` and test the result with `[[ … ]]` against `[[:space:]]`.
+    - Keep Bash 3.2 compatibility on both the jq and no-jq paths.
+    - Do not add dependencies.
+  </constraints>
+  <out-of-scope>
+    - Changing settings precedence, adding new settings keys, or validating JSON schema.
+    - Edits to `mcp/` or `site/`, unless task 1 shows the crash is there.
+    - Unrelated defects found along the way. List them under Found.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - If the crash cannot be reproduced on the current tree, stop and report the commands, files and PATH variants you tried. Do not change code on speculation.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If an existing smoke assertion depends on an empty file failing, or the fix would change output for a non-empty valid file, name it once, leave that behaviour unchanged, and continue with the rest. Do not invent a workaround.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read every changed file (`lib/settings.sh`, `scripts/smoke-test.sh`, `CHANGELOG.md`) and confirm there are no placeholders or silenced errors.
+  - Run `bash tests/smoke-test.sh`. Typecheck: none for the Bash skill. Run `cd mcp && npm ci && npm run typecheck && npm test` only if `mcp/` changed.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, and how to show it fails. Fix those and re-run the commands above.
+  - Give a status for each acceptance criterion: done, partial or skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed: (include where you looked)
+</check>

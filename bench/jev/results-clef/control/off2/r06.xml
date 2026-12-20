@@ -1,0 +1,92 @@
+<context>
+  <project>Pure-Bash Agent Skill (no build step) plus `mcp/`, a TypeScript Cloudflare Worker generated from the skill. Bash 3.2 (macOS) and Linux are both supported, and CI runs on both.</project>
+  <scope>skills/prompt-improver/scripts/gather-context.sh (modify), skills/prompt-improver/scripts/smoke-test.sh (add a case), CHANGELOG.md (entry). Read only: mcp/scripts/pack.mjs, which reads the probe list from gather-context.sh.</scope>
+  <conventions>
+    - Use `printf '%s\n'`, never `echo "$var"`. Use `[[ "$VAR" == *needle* ]]` rather than piping into an early-exiting `grep -q` under pipefail. Use POSIX classes only.
+    - Bash 3.2: no `mapfile`, no `${var,,}`, and use `${arr[@]+"${arr[@]}"}` for a possibly-empty array under `set -u`.
+    - gather-context.sh is fixed-path probes plus git metadata only. Smoke group [14] fails if any recursive find, glob search or index is added.
+    - Syntax is checked by `bash -n` in smoke group [1/8]. There is no linter or typecheck for the Bash side.
+  </conventions>
+  <current-behavior>`bash scripts/gather-context.sh .` prints the deterministic context block on stdout and gives no trace of which probes it ran.</current-behavior>
+  <desired-behavior>With `--verbose`, the script also reports each probe it ran and the probe's result. The stdout context block stays byte-identical to the output without the flag.</desired-behavior>
+</context>
+
+<done>`bash scripts/gather-context.sh --verbose .` writes one line per probe to stderr, its stdout matches the run without the flag byte for byte, and `bash tests/smoke-test.sh` plus the mcp tests pass.</done>
+
+<assumptions>
+  <assumption status="confirmed">The flag is `--verbose` on gather-context.sh, and it reports which probes ran (source: the request).</assumption>
+  <assumption status="default" category="output format">Verbose lines go to stderr as `[gather-context] probe <path-or-name>: found|absent|skipped`. Reason: stdout is the context block that assemble-generation-prompt.sh embeds, so verbose text must never reach it.</assumption>
+  <assumption status="default" category="scope">Every probe is reported, including misses and git-metadata probes. Reason: knowing what was checked and not found is the main use of "which probes ran".</assumption>
+  <assumption status="default" category="terminology">The flag is accepted before or after the directory argument. No `-v` short form, and no `PROMPT_IMPROVER_*` env override. Reason: the request names only `--verbose`.</assumption>
+  <assumption status="default" category="failure handling">An unknown flag starting with `--` exits 1 with a usage line on stderr. Reason: this matches the "bad usage" exit-code convention. Bare `.` and a directory path keep working as before.</assumption>
+</assumptions>
+
+<task id="1" name="add-verbose-flag">
+  <description>Parse `--verbose` in gather-context.sh and log every probe to stderr when the flag is set.</description>
+  <approach>
+    Commit before editing:
+    - Add one helper (for example `_gc_probe_log`) that the existing probe sites call. It prints only when verbose is on, and it uses `printf ... >&2`.
+    - Keep the probe list in its current form and location. pack.mjs parses it, so do not restructure or rename the probe declarations.
+    - Rejected alternative: wrapping each probe in a new generic dispatcher. It would change the structure pack.mjs reads.
+  </approach>
+  <acceptance_criteria>
+    - WHEN run with `--verbose .`, gather-context.sh SHALL write at least one `[gather-context] probe ` line per probe to stderr and exit 0.
+    - WHEN run with `--verbose .`, gather-context.sh SHALL print stdout identical to `gather-context.sh .` in the same tree.
+    - WHEN run without `--verbose`, gather-context.sh SHALL write nothing new to stderr.
+    - WHEN `--verbose` follows the directory argument, gather-context.sh SHALL behave the same as when it precedes it.
+    - IF an unknown `--` option is passed, THEN gather-context.sh SHALL exit 1 and print a usage line on stderr.
+  </acceptance_criteria>
+  <verification>
+    - cd skills/prompt-improver && diff <(bash scripts/gather-context.sh . 2>/dev/null) <(bash scripts/gather-context.sh --verbose . 2>/dev/null) && echo SAME   (expect SAME)
+    - bash scripts/gather-context.sh --verbose . 2>&1 >/dev/null | grep -c '^\[gather-context\] probe '   (expect a count of at least the number of probes)
+    - bash scripts/gather-context.sh . 2>&1 >/dev/null | wc -c   (expect the same byte count as before the change)
+    - bash scripts/gather-context.sh --bogus .; echo $?   (expect 1)
+  </verification>
+</task>
+
+<task id="2" name="smoke-and-mcp" depends-on="1">
+  <description>Cover the new flag in the skill smoke test, confirm the MCP pack still builds, and add a changelog entry.</description>
+  <requirements>
+    - Add a smoke case near the existing gather-context checks. It covers the identical stdout, the presence of the stderr probe lines, and exit 1 for an unknown option. Capture output to variables and match with `[[ == ]]`.
+    - Add a CHANGELOG.md entry under the unreleased section.
+  </requirements>
+  <verification>
+    - bash tests/smoke-test.sh   (expect exit 0, groups [1] and [14] included)
+    - cd mcp && npm ci && npm run typecheck && npm test   (expect exit 0; confirms pack.mjs still reads the probe list)
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: task 2 depends on task 1.</strategy>
+  <constraints>
+    - Verbose output goes to stderr only. Any byte added to stdout changes every generator prompt and the MCP pack hash.
+    - Do not add new probes, recursive find, globbing or any search to gather-context.sh. The flag reports existing probes; it does not add exploration.
+    - Tests check correctness. Implement the general logic, and do not delete, skip or loosen existing smoke assertions to get a pass. If a test is wrong, report it instead of changing it.
+  </constraints>
+  <out-of-scope>
+    - Passing `--verbose` through generate-prompt.sh, and changing settings files or env overrides.
+    - Changes to mcp/src/assemble.ts. The HOST CAPABILITIES and probe behaviour there stay as they are.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If logging a probe would require restructuring the probe list in a way pack.mjs cannot parse, name that once, log the probes that can be logged without the change, and continue. Do not edit pack.mjs to work around it.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read gather-context.sh, smoke-test.sh and the CHANGELOG.md entry. Confirm there are no placeholders, no `echo "$var"`, and no Bash 4-only syntax.
+  - Run bash tests/smoke-test.sh.
+  - Run cd mcp && npm ci && npm run typecheck && npm test.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails. Fix those and re-run the commands above.
+  - Report status for each acceptance criterion: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

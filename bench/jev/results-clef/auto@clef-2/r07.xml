@@ -1,0 +1,131 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill under skills/prompt-improver/, plus mcp/ (a TypeScript Cloudflare Worker serving the skill over MCP) and site/ (the Astro + shadcn/ui info page that Worker serves at /). Bench tooling lives in bench/ (bench/report.sh, bench/jev/report.sh).</project>
+  <scope>Not yet known. The deterministic context names no "reports page". Candidates: a page in site/, the output of bench/report.sh or bench/jev/report.sh, or a page outside this repository. Locate the target before any edit.</scope>
+  <conventions>
+    - CLAUDE.md is authoritative. Read it first. AGENTS.md adds layout rules.
+    - Bash: use printf '%s\n' rather than echo for user or data text. Use grep … &lt;&lt;&lt;"$VAR" rather than echo | grep. Keep Bash 3.2 compatible: no mapfile, no ${var,,}, and guard empty arrays under set -u. Use only POSIX character classes, because CI also runs on macOS.
+    - jq is optional in skill scripts. Any jq use needs a Bash fallback.
+    - Update CHANGELOG.md for user-facing changes.
+  </conventions>
+  <desired-behavior>A user viewing the reports page can download the data it shows as a CSV file.</desired-behavior>
+</context>
+
+<done>The located reports page offers a CSV export, the exported file opens in a spreadsheet with a header row and one row per report entry, the relevant test suite exits 0, and CHANGELOG.md has an entry. Or, if no reports page exists in this repository, the run stops after reporting where it looked.</done>
+
+<assumptions>
+  <assumption status="ask" category="scope">Which "reports page" is meant? Likely: the HTML or Markdown output of bench/report.sh or bench/jev/report.sh, or a page in site/. If it is outside this repository, name it.</assumption>
+  <assumption status="ask" category="output-format">Which rows and columns belong in the CSV? Likely: exactly the rows and columns the page already shows, or the full underlying per-run data that the page summarises.</assumption>
+  <assumption status="default" category="output-format">The CSV follows RFC 4180. It is UTF-8 with no BOM and uses comma separators. Fields containing a comma, a quote, CR or LF are quoted, and embedded quotes are doubled. The first row is a header. Reason: this is the most portable form for spreadsheet tools.</assumption>
+  <assumption status="default" category="security">A cell whose value starts with =, +, - or @ is prefixed with a single quote. Reason: this prevents formula injection when the file is opened in a spreadsheet. A report that holds request text can contain such values.</assumption>
+  <assumption status="default" category="empties">An empty report still exports a header-only file. Reason: an empty file is indistinguishable from a failed export.</assumption>
+  <assumption status="default" category="ordering">Rows appear in the same order the page displays them. Reason: the export should match what the user sees.</assumption>
+  <assumption status="default" category="naming">The file is named &lt;report-name&gt;-YYYY-MM-DD.csv. Reason: repeated exports do not overwrite each other.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase, cheapest first, and stop once the target is known:
+  - Read CLAUDE.md and AGENTS.md.
+  - Run one batch of targeted searches: rg -il "report" site/ bench/ mcp/src, and git ls-files | rg -i report.
+  - Read the file that renders the reports page, and the data source it reads from.
+  Record the target file, how it renders (static Astro page, Worker route, or a Bash script emitting HTML/Markdown), and the test command that covers it. Then continue to task 1.
+</research>
+
+<task id="1" name="locate-reports-page">
+  <description>Identify the reports page, how it renders, and its data source. Write no code in this task.</description>
+  <acceptance_criteria>
+    - WHEN the search finds exactly one reports page, the agent SHALL record its path, renderer, data source and the test command that covers it.
+    - IF no reports page exists in this repository, THEN the agent SHALL stop and report the paths and searches it tried.
+    - IF several candidates exist, THEN the agent SHALL list them and ask which one is meant.
+  </acceptance_criteria>
+  <verification>
+    - Run git ls-files | rg -i report and confirm the recorded path appears in the output.
+    - Run git status --porcelain and confirm it shows no changes.
+  </verification>
+  <risk_level>low</risk_level>
+</task>
+
+<task id="2" name="add-csv-export" depends-on="1">
+  <description>Add a CSV export of the report data, using the mechanism that fits the renderer found in task 1.</description>
+  <approach>
+    Commit before editing:
+    - If the page comes from a bench script, add a --format csv option, or a CSV file written beside the existing output, produced by the same script from the same data. Do not create a second script that re-parses the HTML.
+    - If the page is in site/, generate the CSV at build time from the same data the page renders, and link it with a download attribute. Do not add a client-side CSV library. Do not add an MCP or Worker endpoint unless the data only exists at request time.
+    - Write one escaping function, and route every field through it.
+  </approach>
+  <examples>
+    <example>
+      <input>A field value of: Add CSV export, "fast"</input>
+      <output>"Add CSV export, ""fast"""</output>
+      <reasoning>The value contains a comma and quotes, so it is wrapped in quotes and each embedded quote is doubled, per RFC 4180.</reasoning>
+    </example>
+    <example>
+      <input>A field value of: =HYPERLINK("x")</input>
+      <output>"'=HYPERLINK(""x"")"</output>
+      <reasoning>The leading = would execute as a formula in a spreadsheet, so the value gets a single-quote prefix. It also contains quotes, so it is quoted and the quotes are doubled.</reasoning>
+    </example>
+    <example>
+      <input>A report with zero rows</input>
+      <output>The header line only, followed by a trailing newline</output>
+      <reasoning>Per the empties default, a header-only file shows the export ran and found nothing.</reasoning>
+    </example>
+  </examples>
+  <acceptance_criteria>
+    - WHEN the user triggers the export, the system SHALL produce a .csv file whose first line is the header row.
+    - The export SHALL contain one data row per report entry, in the same order the page displays them.
+    - IF a field contains a comma, a quote or a newline, THEN the system SHALL emit it quoted, with embedded quotes doubled.
+    - IF a field starts with =, +, - or @, THEN the system SHALL prefix it with a single quote.
+    - WHEN the report has no entries, the system SHALL emit a header-only file and exit 0.
+  </acceptance_criteria>
+  <verification>
+    - Generate the CSV from a fixture that includes a comma, a quote, a newline and a leading-= value. Then run python3 -c "import csv,sys; r=list(csv.reader(open(sys.argv[1],newline=''))); print(len(r), {len(x) for x in r})" &lt;file&gt; and confirm the output shows the expected row count and a single column count.
+    - For a bench script: run bash -n &lt;script&gt; and then bash tests/smoke-test.sh, and confirm exit 0.
+    - For site/ or mcp/: run cd mcp &amp;&amp; npm run typecheck &amp;&amp; npm test and confirm exit 0. Run the site build and confirm the CSV appears in its output.
+    - For a UI link: screenshot the page with playwright at 375px and 1280px, and confirm the export link is visible and downloads a .csv file.
+  </verification>
+  <risk_level>low</risk_level>
+</task>
+
+<task id="3" name="changelog" depends-on="2">
+  <description>Add a CHANGELOG.md entry for the export.</description>
+  <verification>
+    - Run git diff CHANGELOG.md and confirm a new line mentions CSV export.
+  </verification>
+  <risk_level>low</risk_level>
+</task>
+
+<execution>
+  <strategy>Run the tasks sequentially. Task 1 decides the mechanism for task 2.</strategy>
+  <constraints>
+    - Export the data the page already holds. Do not compute new metrics or change what the page displays.
+    - Bash code follows the CLAUDE.md traps. It uses printf, not echo, for data text, and it runs on Bash 3.2. Any jq use needs a Bash fallback.
+    - Do not copy skill files into mcp/ or the repository root. mcp/ is generated from the skill.
+    - Tests check correctness. Implement the general logic, and do not delete, skip or loosen existing assertions to get a pass. If a test is wrong, report it instead of changing it.
+  </constraints>
+  <out-of-scope>
+    - Other export formats (XLSX, JSON, PDF).
+    - Changing the report layout or its data collection.
+    - New npm dependencies for CSV writing.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user (an unresolved ask assumption, or no reports page found), or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If the page's data exists only as rendered HTML with no structured source, name that once and export from the closest structured source the page is built from. Do not scrape the HTML as a workaround.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read every changed file. Confirm there are no placeholders, no empty functions, and no field written without going through the escaping function.
+  - Run the test command recorded in task 1. Use bash tests/smoke-test.sh for bench or skill changes, or cd mcp &amp;&amp; npm run typecheck &amp;&amp; npm test for mcp or site changes.
+  - Re-run the python3 csv.reader check on the fixture export.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails. Fix those, then re-run the commands above.
+  - Report the status of each acceptance criterion: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed: (include where you searched for the reports page)
+</check>

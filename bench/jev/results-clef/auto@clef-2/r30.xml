@@ -1,0 +1,120 @@
+<context>
+  <project>Pure-Bash Agent Skill (skills/prompt-improver/), plus mcp/: a TypeScript Cloudflare Worker serving the skill's rules over MCP, plus site/: the Astro + shadcn/ui info page that worker serves at /. CI is GitHub Actions.</project>
+  <scope>Authentication for the Worker in mcp/ and the site/ pages it serves: Google and GitHub OAuth login, migration of existing password users, and an admin page for sessions.</scope>
+  <phase>Phase 1 of 3: Audit and design. Phase 2 builds OAuth and the migration. Phase 3 builds the admin sessions page.</phase>
+  <conventions>
+    - CLAUDE.md describes the MCP server as stateless, calling no model, with no user accounts, password store or session store. The request assumes password users exist, so this phase confirms where they live before any design is written.
+    - mcp/src/validate.ts and mcp/src/assemble.ts are line-for-line ports of skill scripts. Auth work does not touch them.
+    - User-facing changes are recorded in CHANGELOG.md.
+  </conventions>
+  <current-behavior>No auth layer is documented in this repository.</current-behavior>
+  <desired-behavior>Users sign in with Google or GitHub. Existing password users keep their accounts. An admin can list and revoke sessions.</desired-behavior>
+</context>
+
+<done>docs/oauth-migration-plan.md exists, states where the password users and sessions live today, records pinned library versions with sources, and commits to a migration and session design. No source files are changed.</done>
+
+<assumptions>
+  <assumption status="confirmed">The providers are Google and GitHub, and the work includes a user migration and an admin sessions page. (source: the request)</assumption>
+  <assumption status="ask" category="scope">This repository has no documented password users or session store. Which application holds the password users? Likely: a separate app the Worker should front, or a user store planned for mcp/ that does not exist yet.</assumption>
+  <assumption status="ask" category="atomicity">How should a password user become an OAuth user? Likely: auto-link on a provider-verified email that matches, or link only after the user signs in once with their password.</assumption>
+  <assumption status="default" category="scope">Password login stays enabled during the transition and is removed in a later task. Reason: removing it at the same time locks out users who have not linked yet.</assumption>
+  <assumption status="default" category="failure-handling">An unverified provider email is never used for linking. Reason: auto-linking on an unverified email allows account takeover.</assumption>
+  <assumption status="default" category="scope">The admin role comes from an allowlist of user ids held in a Worker secret. Reason: this repository has no role model to reuse.</assumption>
+</assumptions>
+
+<research>
+  Look up before task 1, from the named source:
+  - The current OAuth/OIDC library for Cloudflare Workers, and whether @cloudflare/workers-oauth-provider or an Arctic-style client fits login (as opposed to MCP authorization). Source: npm registry (`npm view <pkg> version`) and each package's README.
+  - Google OIDC requirements: PKCE, the `email_verified` claim, and redirect URI rules. Source: Google Identity docs.
+  - GitHub OAuth app flow and how to read verified emails (the `/user/emails` `verified` field). Source: GitHub REST docs.
+  - Session storage options on Workers (KV vs D1 vs Durable Objects) for listing and revoking sessions. Source: Cloudflare docs.
+  Explore the codebase, in tiers:
+  - Read CLAUDE.md, AGENTS.md, then mcp/src/server.ts, mcp/wrangler config and site/ layout.
+  - Run one batch of targeted searches for password, session, cookie and user tables across mcp/ and site/. Stop once you know whether a user store exists.
+  Record pinned versions with the date checked, and the source URLs, in the plan.
+</research>
+
+<task id="1" name="audit-auth-surface">
+  <description>Establish where users, passwords and sessions live today. Report "none found" if none exists.</description>
+  <requirements>
+    - List every file that reads or writes user, password, or session data, with paths.
+    - Name the storage (KV, D1, external DB) and the password hash format, if found.
+    - If nothing is found, state that, and list the questions the user must answer before Phase 2.
+  </requirements>
+  <verification>
+    - `rg -n -i "password|session|bcrypt|argon" mcp/src site/src` output is quoted in the plan.
+    - `git status --porcelain` shows only docs/oauth-migration-plan.md.
+  </verification>
+</task>
+
+<task id="2" name="design-plan" depends-on="1">
+  <description>Write docs/oauth-migration-plan.md covering the OAuth flow, the migration and the sessions admin page.</description>
+  <requirements>
+    <group name="oauth">
+      - Use the authorization code flow with PKCE and a state parameter for both providers.
+      - The callback route and secret names go in the Worker config.
+      - Keep /mcp behaviour unchanged for unauthenticated MCP clients, unless the user decides otherwise.
+    </group>
+    <group name="migration">
+      - The linking rule follows the user's answer to the atomicity question.
+      - Handle collisions: two providers with the same email, or an email that changed.
+      - Give a rollback step for every migration step.
+    </group>
+    <group name="admin-sessions">
+      - The admin can list sessions (user, provider, created, last seen, IP or user agent) and revoke one or all sessions for a user.
+      - A non-admin gets 403 on the admin route and on its API.
+    </group>
+    - Write the Phase 2 and Phase 3 task lists, each with EARS acceptance criteria.
+  </requirements>
+  <examples>
+    <example>
+      <input>A Google login returns email a@x.com with email_verified=true, and a password user a@x.com exists.</input>
+      <output>Link the account if the user chose auto-link. Otherwise ask the user to confirm with their password once.</output>
+      <reasoning>The email is verified by the provider, so the only open question is the user's chosen linking policy.</reasoning>
+    </example>
+    <example>
+      <input>A GitHub login whose only matching email is unverified.</input>
+      <output>Create no link. Start a new account, or refuse with a message to verify the email on GitHub.</output>
+      <reasoning>An unverified email proves nothing about ownership, and linking on it allows takeover.</reasoning>
+    </example>
+  </examples>
+  <verification>
+    - `test -f docs/oauth-migration-plan.md && rg -c "Rollback|PKCE|403|pinned" docs/oauth-migration-plan.md` returns a count for each term.
+    - `bash tests/smoke-test.sh` exits 0, showing the repository is unchanged in behaviour.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential. Task 2 depends on the audit findings.</strategy>
+  <constraints>
+    - Do not edit mcp/src/validate.ts, mcp/src/assemble.ts or anything under skills/prompt-improver/. They are generated or parity-tested.
+    - Store OAuth client secrets as Worker secrets only. Do not put them in wrangler config or site/ code.
+    - This phase writes the plan only. Do not install packages and do not change source files.
+  </constraints>
+  <out-of-scope>
+    - Implementing OAuth, the migration or the admin UI (Phases 2 and 3).
+    - Adding auth to the bash skill scripts.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If the audit finds no password users anywhere, name that once. Then write the plan with the user store marked as an open question, and do not design a user store to fill the gap.
+  </escape>
+  <next-phase>Phase 2: OAuth routes and migration in mcp/. Phase 3: admin sessions page in site/. Verify both with `cd mcp && npm run typecheck && npm test` and `bash tests/smoke-test.sh`.</next-phase>
+</execution>
+
+<check>
+  - Re-read docs/oauth-migration-plan.md. Confirm it has no placeholders, and that every pinned version has a source URL and a date.
+  - Confirm no files other than the plan changed: `git status --porcelain`.
+  - Run `bash tests/smoke-test.sh`.
+  - Review the diff for merge-blocking problems only.
+  - Report the status of each requirement: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Experimental
+- **Clef as the fast path's decision model.** The opt-in fast path can call Cloudflare Workers AI Clef (`clef-2`, `clef`, `clef-flash`) with `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`, splitting wide calls into Clef's 64-question requests. Benchmarked against opus: the compiled tiers still lose, so the fast path stays off. See `docs/investigations/clef-fast-path.md`.
+
 ### Added (v2: skill 1.2.0, MCP server 2.1.0)
 - **Design choices stay in `<approach>`.** `<assumptions>` holds what the result must be; how to build it (where the fix goes, which mechanism) is stated in `<approach>` with the rejected alternative.
 - **Ambiguity audit and clarifying questions.** Every spec now carries an `<assumptions>` block that lists each gap the request leaves open as `confirmed`, `default` or `ask`. With two or more `ask` items, the host asks the user before any work starts: the MCP server sends an elicitation form (or tells the agent to ask in chat), folds the answers back, and asks at most twice. `validate_prompt` returns them as `open_questions`.
@@ -84,6 +87,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `<check>` reviews the diff for merge-blocking problems and reports Blocked on me, Changed, Found, Unconfirmed.
 - Long runs tell the agent to keep the checklist in `TASKS.md` and to check a subagent's evidence before accepting it.
 - `validate-prompt.sh` warns on a missing `<done>` or `<stops>`, and on "think step by step", "think hard", or "reason through".
+
+### Added (experimental)
+- **Jev fast path, v2** (`fast_path.mode`: `off` by default, or `auto` | `ground`).
+  - Specs are compiled from a reviewed library of cells (`assets/library/`). Jev, TypeSafe's decision model, only picks: the cell, the slot values among verbatim candidates from the request and the repository, the project rules that apply, and whether each item's guard passes. It never writes text.
+  - Tier A serves the compiled spec with no LLM call (about 1.3 s on a cold cache). Tier B keeps the compiled spec and has a fast model write only the sections the library could not fill, such as code-specific approach notes (about 14 s instead of 35 s). Tier C adds the facts Jev selected (target usage text, callers, rules, test command and file) to the full generation prompt.
+  - Guards make serving auditable: an item that does not fit the request is dropped, and every decision is traced (`PROMPT_IMPROVER_FAST_TRACE_DIR`).
+  - Deterministic replay: every Jev answer is cached by a hash of its request, and the model is pinned (`jev-1.13.0`).
+  - `ground` mode never serves a compiled spec; it only adds grounding and a model tier. The v1 names `compose` and `route` map to `auto` and `ground`.
+  - Unreviewed cells are served only with `fast_path.allow_unreviewed`. Already-structured specs pass through unchanged. An explicit `model:` always wins.
+  - Needs `TYPESAFE_API_KEY` or `OPENROUTER_API_KEY`, `curl` and `jq`. Any Jev failure falls back silently. Credentials are redacted before anything leaves the machine, and the API key is never on argv.
+  - **Not recommended.** In a blind benchmark against opus alone (40 requests, judged in both orders), compiled specs lost every comparison (tier A 0/0/6, tier B 0/0/20). Tier C lost 37 of 52. Keep `fast_path.mode` at `off`.
+  - See `docs/investigations/jev-v2-architecture.md` (v1 results: `docs/investigations/jev-fast-path.md`). The benchmark harness is in `bench/jev/`, and the authoring loop for library cells is in `bench/jev/authoring/`.
 
 ## [1.1.0] — 2026-09-23
 

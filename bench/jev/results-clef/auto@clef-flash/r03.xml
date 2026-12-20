@@ -1,0 +1,112 @@
+<context>
+  <project>Pure-Bash Agent Skill under skills/prompt-improver/. mcp/ is a TypeScript Cloudflare Worker. site/ is the Astro + shadcn/ui info page that the worker serves at /. No package manager at the repo root.</project>
+  <scope>The date picker component. Its location is not in the supplied context. site/ is the only UI in this repo, so it is the first place to look.</scope>
+  <conventions>
+    - CLAUDE.md is the rule source. Read it before editing.
+    - Update CHANGELOG.md for user-facing changes.
+    - Do not duplicate skill files at the repo root.
+    - mcp/src/generated/ is generated and gitignored. Do not edit it by hand.
+  </conventions>
+  <current-behavior>Users in Australia see yesterday's date in the date picker. Australia is UTC+8 to UTC+11.</current-behavior>
+  <desired-behavior>The picker's "today" and its selected or default date match the calendar date in the user's own timezone. The fix must hold for Australian timezones and must not change behaviour at UTC.</desired-behavior>
+</context>
+
+<done>A reproduction with TZ=Australia/Sydney, at a local morning time when the UTC date is still the previous day, shows the local calendar date in the picker. A regression test covers that case. The repo's test commands exit 0.</done>
+
+<assumptions>
+  <assumption status="confirmed">The symptom appears for users in Australia. (source: the request)</assumption>
+  <assumption status="ask" category="scope">Which date picker is this: a component in site/, or one in a different project? Likely: site/, or another repository. If none exists in this repo, the work cannot start here.</assumption>
+  <assumption status="default" category="terminology">"Today" means the calendar date in the browser's local timezone, not UTC and not a fixed Australian zone. Reason: users in every positive-offset zone are affected by the same bug, so the fix should not special-case Australia.</assumption>
+  <assumption status="default" category="output-format">Dates that leave the picker (form value, URL, API) keep their current format. Only the calendar day they represent is corrected. Reason: changing the wire format would break consumers outside this bug.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase, in this order, and stop once the picker and its date code are found:
+  - Read CLAUDE.md and AGENTS.md.
+  - Run one batch of searches under site/ and mcp/src/, excluding node_modules and dist:
+    - `rg -n -i "date ?picker|Calendar|DayPicker" site mcp/src`
+    - `rg -n "toISOString|toJSON|Date\.UTC|getUTC|new Date\(" site mcp/src`
+  - Read site/package.json to find the typecheck, test and build scripts for the site.
+</research>
+
+<task id="1" name="reproduce-and-locate">
+  <description>Find the picker, reproduce the off-by-one under an Australian timezone, and name the root-cause line.</description>
+  <examples>
+    <example>
+      <input>`new Date().toISOString().slice(0, 10)` at 08:00 on 2026-12-20 in Australia/Sydney (UTC+11)</input>
+      <output>"2026-12-19". Root cause: the code converts to UTC before taking the date.</output>
+      <reasoning>08:00 in Sydney is 21:00Z on the previous day. Any toISOString or getUTC* call on a local instant drops back one day in positive-offset zones before their UTC offset has passed.</reasoning>
+    </example>
+    <example>
+      <input>`new Date("2026-12-20")` displayed with getDate() in America/New_York</input>
+      <output>19. This shows the opposite bug: it hits negative-offset zones, not Australia.</output>
+      <reasoning>A date-only ISO string parses as UTC midnight. If the reproduction only fails west of UTC, this is not the reported bug. Keep looking.</reasoning>
+    </example>
+  </examples>
+  <requirements>
+    - Record the smallest reproduction before editing: the command, the TZ value, the frozen clock, the actual output and the expected output.
+    - Before editing, state the root cause in one sentence, naming the file and line.
+  </requirements>
+  <verification>
+    - Run the reproduction with `TZ=Australia/Sydney` and the clock frozen at 2026-12-20T08:00 local, which is 2026-12-19T21:00Z. Confirm it shows 2026-12-19.
+    - Run the same reproduction with `TZ=UTC`. Confirm it shows 2026-12-20.
+  </verification>
+</task>
+
+<task id="2" name="fix-local-date" depends-on="1">
+  <description>Fix the root-cause line so the picker computes and formats dates from local calendar fields.</description>
+  <approach>
+    Commit before editing:
+    - Build date-only values from getFullYear, getMonth and getDate, or the picker library's local-date helpers. Do not use toISOString or UTC getters.
+    - Rejected alternative: adding the timezone offset to the instant. That breaks across DST transitions, and Sydney changes offset.
+  </approach>
+  <acceptance_criteria>
+    - WHEN the clock is 2026-12-20T08:00 in Australia/Sydney, the picker SHALL show and highlight 2026-12-20 as today.
+    - WHEN the clock is 2026-12-20T23:30 in Australia/Perth (UTC+8), the picker SHALL show 2026-12-20.
+    - WHEN TZ=UTC, the picker SHALL produce the same value and format it produces before the fix.
+    - IF the user selects 2026-12-20, THEN the emitted value SHALL represent 2026-12-20 in the existing format.
+  </acceptance_criteria>
+  <requirements>
+    - Add a regression test that freezes the clock and covers the Sydney, Perth and UTC cases. Use the site's existing test runner. If the site has none, add the case to whichever suite covers this code.
+    - Add a Fixed entry to CHANGELOG.md that states the symptom and the affected users (positive-offset timezones before local midnight UTC).
+  </requirements>
+  <verification>
+    - Re-run the task 1 reproduction. The Sydney case now shows 2026-12-20, and the UTC case is unchanged.
+    - Run the site test and typecheck scripts found in site/package.json, and confirm both exit 0.
+    - Run `bash tests/smoke-test.sh` and confirm it exits 0.
+    - If mcp/ changed, run `cd mcp && npm ci && npm run typecheck && npm test` and confirm it exits 0.
+    - Load the page with the browser timezone set to Australia/Sydney through Playwright, screenshot the open picker, and confirm today's cell is 2026-12-20 under the frozen clock.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential: task 2 depends on the root cause found in task 1.</strategy>
+  <constraints>
+    - Do not add a date library to fix this. Use the APIs the picker already uses.
+    - Do not hardcode an Australian timezone or offset.
+    - Tests check correctness. Implement the general logic, and do not delete, skip or loosen existing assertions to get a pass. If a test asserts the UTC-shifted date, report it instead of changing it.
+  </constraints>
+  <out-of-scope>
+    - Picker features, styling or other date bugs found along the way. List them under Found instead of fixing them.
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If no date picker exists in this repo, or the symptom does not reproduce under TZ=Australia/Sydney, report what you searched and ran, and stop without changing code. If the fix would change the emitted value at UTC, name that once and leave that part unchanged.
+  </escape>
+</execution>
+
+<check>
+  - Re-read every changed file. Confirm there are no placeholders and no leftover toISOString on a local date.
+  - Re-run the reproduction, the site typecheck and test scripts, and `bash tests/smoke-test.sh`.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, and how to show it fails.
+  - Report each acceptance criterion as done, partial or skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found:
+    Unconfirmed:
+</check>

@@ -1,0 +1,98 @@
+<context>
+  <project>prompt-improver: a pure-Bash Agent Skill under skills/prompt-improver/. It also has mcp/, a stateless TypeScript Cloudflare Worker that serves the skill over MCP, and site/, an Astro + shadcn/ui info page that the Worker serves at /.</project>
+  <scope>Unknown until located. The deterministic context names no login, session, cookie or token code. The only server-side state named is the MCP handle's `asked` counter, tracked by mcp/src/server.ts, and that server is described as stateless.</scope>
+  <conventions>
+    - Full suite: `bash tests/smoke-test.sh`. MCP server: `cd mcp && npm ci && npm run typecheck && npm test`.
+    - Update CHANGELOG.md for user-facing changes.
+    - mcp/src/validate.ts and mcp/src/assemble.ts are ports of the Bash scripts. Change each pair together.
+  </conventions>
+  <current-behavior>Users are logged out after about 5 minutes. The report calls this random. The mechanism and the affected component are not stated.</current-behavior>
+  <desired-behavior>Users stay logged in for the intended session lifetime, and there is a test that reproduces the 5-minute logout and passes after the fix.</desired-behavior>
+</context>
+
+<done>The root cause of the ~5-minute logout is named with file:line evidence, a regression test that failed before the fix passes after it, and both `bash tests/smoke-test.sh` and `cd mcp && npm run typecheck && npm test` exit 0. If this repository has no login, that absence is reported with the search evidence and no code is changed.</done>
+
+<assumptions>
+  <assumption status="confirmed">The symptom is a logout after about 5 minutes that looks random. (source: the request)</assumption>
+  <assumption status="ask" category="scope">This repository has no user login: the skill is Bash, and the MCP Worker is stateless. Which system logs users out? Likely: the hosted MCP server dropping client connections or sessions, or an application in a different repository.</assumption>
+  <assumption status="ask" category="terminology">What does "logged out" look like to the user? Likely: the MCP client reconnects or re-authenticates (OAuth or token expiry), or a web page returns to a sign-in screen.</assumption>
+  <assumption status="default" category="ranges">"About 5 minutes" is treated as a fixed timeout, such as a TTL of 300 s, an idle or keep-alive limit, or a token expiry, and not as true randomness. Reason: a repeatable interval points to a configured timer.</assumption>
+  <assumption status="default" category="failure-handling">The intended session lifetime is whatever the code or config already declares elsewhere. If no value is declared, report that and do not pick a new lifetime. Reason: the lifetime is a product decision.</assumption>
+</assumptions>
+
+<research>
+  Explore the codebase, cheapest tier first, and stop once the owning code is found:
+  - Re-read CLAUDE.md and AGENTS.md for any mention of auth, sessions or OAuth.
+  - Run one batch of `rg -n -i` searches over mcp/ and site/, excluding node_modules, for these terms: session, cookie, token, expires, maxAge, ttl, 300, 5 \* 60, idle, keepalive, Mcp-Session-Id, oauth.
+  - Read mcp/src/server.ts and the Worker config in mcp/ to find how a handle or connection is kept, and whether any timer or expiry applies.
+  Look up from the named source, only if the owning code is MCP transport or Worker based:
+  - The current session and idle-timeout behaviour of the MCP TypeScript SDK's streamable HTTP transport (source: the SDK release notes and README for the version in mcp/package.json).
+  - Cloudflare Workers limits on request duration and idle connections (source: Cloudflare Workers limits docs).
+  Record each finding with its file:line or source URL before task 1 starts.
+</research>
+
+<task id="1" name="locate-and-reproduce">
+  <description>Find the code that ends a user's session and reproduce the ~5-minute logout in a test that fails.</description>
+  <requirements>
+    - Name the component and the exact timer, TTL or expiry value that matches about 5 minutes, with file:line.
+    - Explain why the logout looks random, for example idle-based versus absolute expiry, refresh that never fires, or clock or unit mismatch (seconds versus milliseconds).
+    - Write one regression test, in the suite that owns the code (mcp/test/ for the Worker, a smoke group for Bash), using a fake clock instead of real waiting.
+  </requirements>
+  <verification>
+    - Run `cd mcp && npm test`. Confirm the new test fails and its failure message shows the session ending at about 300 s.
+    - Run `rg -n` for the identified value, and confirm it appears at the cited file:line.
+  </verification>
+</task>
+
+<task id="2" name="fix-session-expiry" depends-on="1">
+  <description>Correct the root cause so that sessions last their intended lifetime.</description>
+  <acceptance_criteria>
+    - WHEN a user is active within the intended lifetime, the system SHALL keep the session valid past 5 minutes. The regression test asserts that the session is still valid at 6 minutes.
+    - WHEN the intended lifetime elapses, the system SHALL end the session exactly as it did before for expired sessions, with the same status code and message.
+    - IF a refresh or renewal fails, THEN the system SHALL surface the existing error path and SHALL NOT silently extend the session.
+  </acceptance_criteria>
+  <requirements>
+    - Change only the code identified in task 1. Keep the fix to the smallest delta that addresses the root cause.
+    - Add a CHANGELOG.md entry that describes the user-visible fix.
+  </requirements>
+  <verification>
+    - Run `cd mcp && npm ci && npm run typecheck && npm test`. Confirm exit 0 and that the task 1 test passes.
+    - Run `bash tests/smoke-test.sh` and confirm exit 0.
+  </verification>
+</task>
+
+<execution>
+  <strategy>Sequential. Task 2 depends on the root cause found in task 1.</strategy>
+  <constraints>
+    - Do not fix the symptom by raising every timeout or removing expiry. Expiry is a security boundary, so find the one wrong value or path.
+    - The MCP server is stateless by design. Do not add a session store, KV or Durable Object to "keep users logged in" unless task 1 shows that the existing design already relies on one.
+    - If the cause is in mcp/src/validate.ts or mcp/src/assemble.ts, change the paired Bash script too. mcp/test/validate.test.ts fails on drift between them.
+    - Tests check correctness. Implement the general logic, and do not delete, skip or loosen existing assertions to get a pass. If a test is wrong, report it instead of changing it.
+  </constraints>
+  <out-of-scope>
+    - Redesigning authentication, adding a login flow, or changing token formats.
+    - Changes to the skill's prompt content (SKILL.md and references/).
+  </out-of-scope>
+  <stops>
+    - If a step needs no input, keep going. Put status in the same message as the next action.
+    - Stop only when blocked on the user, or before deleting data, force-pushing, or writing outside this repository.
+    - Do not end the turn by asking whether to continue.
+  </stops>
+  <escape>
+    If the research finds no session, login or timeout code in this repository, report that once with the searches run and their empty results, and change no files. Do not invent an auth layer to fix.
+  </escape>
+</execution>
+
+<check>
+  Before reporting completion:
+  - Re-read every changed file and confirm there are no placeholders or stubbed branches. If no files changed, state that explicitly.
+  - Run `cd mcp && npm run typecheck`.
+  - Run `cd mcp && npm test` and `bash tests/smoke-test.sh`.
+  - Review the diff against the base. List only merge-blocking problems: file, line, why it is wrong, how to show it fails.
+  - Report the status of each acceptance criterion: done / partial / skipped.
+  - Report:
+    Blocked on me:
+    Changed:
+    Found: (root cause with file:line)
+    Unconfirmed: (include where you looked)
+</check>
